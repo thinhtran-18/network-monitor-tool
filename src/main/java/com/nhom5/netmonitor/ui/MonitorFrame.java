@@ -93,7 +93,8 @@ abstract class MonitorFrame extends JPanel {
     }
 
     static String formatTime(long timestamp) {
-        return DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+        return DateTimeFormatter.ofPattern("HH:mm:ss")
+                .withZone(ZoneId.systemDefault())
                 .format(Instant.ofEpochMilli(timestamp));
     }
 
