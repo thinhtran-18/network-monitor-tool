@@ -58,7 +58,7 @@ public final class ConnectionTableModel extends AbstractTableModel {
             case 2 -> row.localPort();
             case 3 -> row.remoteAddress();
             case 4 -> row.remotePort();
-            case 5 -> row.state();
+            case 5 -> "N/A".equalsIgnoreCase(row.state()) ? "—" : row.state();
             case 6 -> row.pid();
             default -> throw new IndexOutOfBoundsException("Unknown column: " + columnIndex);
         };

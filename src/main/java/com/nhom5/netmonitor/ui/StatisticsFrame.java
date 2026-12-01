@@ -26,7 +26,7 @@ public final class StatisticsFrame extends MonitorFrame {
     private final TrafficChart chart = new TrafficChart(18, 52, 1116, 212);
     private List<BandwidthSample> history = List.of();
     private List<ConnectionInfo> connections = List.of();
-    private long duration = 60_000;
+    private long duration = 60 * 60_000L;
     private boolean groupByPort;
 
     StatisticsFrame(MonitorSession session) {
@@ -42,24 +42,32 @@ public final class StatisticsFrame extends MonitorFrame {
     }
 
     private void addTimeControls() {
-        addPageComponent(UiTheme.label("Khoảng biểu đồ", 264, 94, 104, 38, 12, UiTheme.MUTED, false));
+        addPageComponent(UiTheme.label("Khoảng thời gian", 264, 94, 104, 38, 12, UiTheme.MUTED, false));
         ButtonGroup group = new ButtonGroup();
         int x = 372;
-        for (int minutes : new int[] {1, 5, 15}) {
-            JToggleButton button = new JToggleButton(minutes + " phút", minutes == 1);
-            button.setBounds(x, 94, 94, 38);
+        String[] labels = {"15 phút", "1 giờ", "6 giờ", "24 giờ", "7 ngày"};
+        long[] durations = {15 * 60_000L, 60 * 60_000L, 6 * 60 * 60_000L,
+            24 * 60 * 60_000L, 7 * 24 * 60 * 60_000L};
+        int buttonWidth = 88;
+        for (int i = 0; i < labels.length; i++) {
+            long selectedDuration = durations[i];
+            JToggleButton button = new JToggleButton(labels[i], i == 1);
+            button.setBounds(x, 94, buttonWidth, 38);
+            UiTheme.styleButton(button, UiTheme.INPUT, UiTheme.WHITE);
             button.addActionListener(e -> {
-                duration = minutes * 60_000L;
+                duration = selectedDuration;
                 chart.showSamples(history, duration);
             });
             group.add(button);
+            button.setSelected(i == 1);
             addPageComponent(button);
-            x += 94;
+            x += buttonWidth;
         }
         JButton export = new JButton("Xuất CSV");
         export.setBounds(1240, 94, 176, 38);
         export.setBackground(UiTheme.BLUE);
         export.setForeground(Color.WHITE);
+        UiTheme.styleButton(export, UiTheme.BLUE, Color.WHITE);
         export.addActionListener(e -> exportHistory());
         addPageComponent(export);
     }
@@ -85,6 +93,7 @@ public final class StatisticsFrame extends MonitorFrame {
             boolean byPort = i == 1;
             JToggleButton button = new JToggleButton(byPort ? "Theo Port" : "Theo IP", !byPort);
             button.setBounds(920 + i * 100, 18, 100, 34);
+            UiTheme.styleButton(button, UiTheme.INPUT, UiTheme.WHITE);
             button.addActionListener(e -> {
                 groupByPort = byPort;
                 updateBreakdown();
