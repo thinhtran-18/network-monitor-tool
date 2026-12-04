@@ -1,0 +1,18 @@
+{
+  "test_id": "TC-15",
+  "status": "PASS",
+  "environment": "single-machine TCP loopback; four independent SocketService clients",
+  "started_at_utc": "2026-12-04T14:16:30.828111800Z",
+  "finished_at_utc": "2026-12-04T14:26:30.869807Z",
+  "requested_seconds": 600,
+  "elapsed_seconds": 600.0010449,
+  "client_count": 4,
+  "payload_bytes_per_transfer": 262144,
+  "rounds": 600,
+  "client_completed_transfers": 2400,
+  "server_completed_transfers": 2400,
+  "server_metrics_records": 2400,
+  "acknowledged_payload_bytes": 629145600,
+  "java_version": "26.0.2",
+  "os": "Windows 10 10.0"
+}

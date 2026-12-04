@@ -7,8 +7,12 @@ import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor.InterfaceInfo;
 import com.nhom5.netmonitor.monitor.connection.ConnectionMonitor;
 import com.nhom5.netmonitor.network.SocketService;
+import com.nhom5.netmonitor.network.SocketCsvLog;
+import java.io.IOException;
 import java.net.NetworkInterface;
 import java.net.SocketException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
@@ -28,13 +32,25 @@ final class MonitorSession {
         return thread;
     });
     private final MonitorWindow window;
+    private final ExecutorService csvWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "socket-csv");
+        return thread;
+    });
+    private final Object csvDispatchLock = new Object();
+    private volatile boolean csvRequested;
+    private long csvGeneration;
+    private SocketCsvLog csvLog; // Accessed only by csvWorker.
+    private Path csvPath;
+    private final ArrayDeque<SocketService.Event> socketEvents = new ArrayDeque<>(); // EDT only.
     final SocketService socket = new SocketService(
-            status -> onEdt(() -> socketPage().showSocketStatus(status)),
-            event -> onEdt(() -> socketPage().appendEvent(event)));
+            status -> onEdt(() -> {
+                if (socketPage() != null) socketPage().showSocketStatus(status);
+            }),
+            this::acceptSocketEvent);
     private ConnectionMonitor connections;
     private BandwidthMonitor bandwidth;
     private MonitorFrame current;
-    private boolean closed;
+    private volatile boolean closed;
     private List<ConnectionInfo> rows = List.of();
     private boolean connectionError;
     private long connectionsAt;
@@ -191,7 +207,131 @@ final class MonitorSession {
         }
     }
 
-    void runSocketAction(Runnable action) { worker.execute(action); }
+    void runSocketAction(Runnable action) {
+        if (closed) return;
+        worker.execute(() -> {
+            try {
+                action.run();
+            } catch (RuntimeException failure) {
+                onEdt(() -> {
+                    socketPage().showMeasurementBusy(false);
+                    socketPage().showSocketMessage("Không thực hiện được: " + failure.getMessage());
+                });
+            }
+        });
+    }
+
+    void measureSocket(long bytes) {
+        runSocketAction(() -> {
+            if (!socket.measure(bytes)) {
+                onEdt(() -> {
+                    socketPage().showMeasurementBusy(false);
+                    socketPage().showSocketMessage(
+                            "Hãy kết nối ở chế độ Client và chờ phép đo hiện tại hoàn thành.");
+                });
+            }
+        });
+    }
+
+    private void acceptSocketEvent(SocketService.Event event) {
+        synchronized (csvDispatchLock) {
+            if (closed) return;
+            if (csvRequested) {
+                long generation = csvGeneration;
+                csvWorker.execute(() -> {
+                    if (csvLog == null) return;
+                    try {
+                        csvLog.append(event);
+                    } catch (IOException failure) {
+                        closeCsvAfterFailure(failure, generation);
+                    }
+                });
+            }
+        }
+        onEdt(() -> {
+            if (socketEvents.size() >= 500) socketEvents.removeFirst();
+            socketEvents.addLast(event);
+            if (socketPage() != null) socketPage().appendEvent(event);
+        });
+    }
+
+    void clearSocketEvents() { socketEvents.clear(); }
+
+    void startSocketCsv(Path path) {
+        synchronized (csvDispatchLock) {
+            if (closed || csvRequested) return;
+            csvRequested = true;
+            long generation = ++csvGeneration;
+            csvWorker.execute(() -> {
+                try {
+                    csvLog = new SocketCsvLog(path);
+                    csvPath = path;
+                    onEdt(() -> socketPage().showCsvState(true, "Đang ghi: " + path.getFileName()));
+                } catch (IOException failure) {
+                    closeCsvAfterFailure(failure, generation);
+                }
+            });
+        }
+    }
+
+    void stopSocketCsv() {
+        synchronized (csvDispatchLock) {
+            if (closed) return;
+            csvRequested = false;
+            long generation = ++csvGeneration;
+            csvWorker.execute(() -> {
+                try {
+                    closeCsv();
+                    onEdt(() -> socketPage().showCsvState(false, "Đã lưu và dừng ghi CSV"));
+                } catch (IOException failure) {
+                    closeCsvAfterFailure(failure, generation);
+                }
+            });
+        }
+    }
+
+    void exportSocketCsv(Path path) {
+        List<SocketService.Event> snapshot = List.copyOf(socketEvents);
+        synchronized (csvDispatchLock) {
+            if (closed) return;
+            csvWorker.execute(() -> {
+                try {
+                    if (csvPath != null && Files.exists(path) && Files.isSameFile(csvPath, path)) {
+                        throw new IOException("Hãy chọn tệp khác với tệp CSV đang ghi liên tục.");
+                    }
+                    SocketCsvLog.export(path, snapshot);
+                    onEdt(() -> socketPage().showSocketMessage(
+                            "Đã xuất " + snapshot.size() + " bản ghi tới " + path));
+                } catch (IOException failure) {
+                    onEdt(() -> socketPage().showSocketMessage("Không xuất được CSV: " + failure.getMessage()));
+                }
+            });
+        }
+    }
+
+    private void closeCsv() throws IOException {
+        SocketCsvLog previous = csvLog;
+        csvLog = null;
+        csvPath = null;
+        if (previous != null) previous.close();
+    }
+
+    private void closeCsvAfterFailure(IOException failure, long generation) {
+        synchronized (csvDispatchLock) {
+            if (csvGeneration == generation) csvRequested = false;
+        }
+        try {
+            closeCsv();
+        } catch (IOException closeFailure) {
+            failure.addSuppressed(closeFailure);
+        }
+        onEdt(() -> {
+            synchronized (csvDispatchLock) {
+                if (csvGeneration == generation) socketPage().showCsvState(false, "Lỗi ghi CSV");
+            }
+            socketPage().showSocketMessage("Lỗi ghi CSV: " + failure.getMessage());
+        });
+    }
 
     void refreshConnections() {
         worker.execute(() -> {
@@ -214,8 +354,19 @@ final class MonitorSession {
     }
 
     void close() {
-        if (closed) return;
-        closed = true;
+        synchronized (csvDispatchLock) {
+            if (closed) return;
+            closed = true;
+            csvRequested = false;
+            csvWorker.execute(() -> {
+                try {
+                    closeCsv();
+                } catch (IOException failure) {
+                    System.err.println("Lỗi đóng nhật ký CSV: " + failure.getMessage());
+                }
+            });
+            csvWorker.shutdown();
+        }
         window.dispose();
         worker.execute(() -> {
             socket.close();

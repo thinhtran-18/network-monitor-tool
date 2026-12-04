@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="com.nhom5.netmonitor.network.SocketServiceTest" time="10.99" tests="27" errors="0" skipped="0" failures="0">
+
+  <testcase name="rejectsTruncatedTransfer" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.196" />
+  <testcase name="restartsServerWithoutStaleCallbacks" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.055" />
+  <testcase name="timesOutPartialHeaderButKeepsHealthyIdleConnection" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="10.031" />
+  <testcase name="limitsRecordLength" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="cancelsBlockedMeasurementAndReconnects" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.049" />
+  <testcase name="measuresBulkTransferAndRtt" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.03" />
+  <testcase name="reportsBindAndConnectErrors" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.075" />
+  <testcase name="sendsMetricsToRealServer" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.021" />
+  <testcase name="pingEchoesMatchingId" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.012" />
+  <testcase name="rejectsInvalidEscapedTransferHeader" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.017" />
+  <testcase name="rejectsInvalidTransferLengths(long)[1]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.048" />
+  <testcase name="rejectsInvalidTransferLengths(long)[2]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidTransferLengths(long)[3]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.019" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[1]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.02" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[2]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[3]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[4]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.022" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[5]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[6]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.017" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[7]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[8]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.015" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[9]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.016" />
+  <testcase name="rejectsInvalidRecordAndReadsNextValidRecord(String)[10]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.014" />
+  <testcase name="handlesTcpFragmentationAndCoalescing" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.017" />
+  <testcase name="acceptsConcurrentClients" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.044" />
+  <testcase name="rejectsMismatchedAcknowledgement(boolean)[1]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.015" />
+  <testcase name="rejectsMismatchedAcknowledgement(boolean)[2]" classname="com.nhom5.netmonitor.network.SocketServiceTest" time="0.019" />
+</testsuite>
