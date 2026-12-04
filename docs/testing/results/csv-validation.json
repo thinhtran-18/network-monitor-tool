@@ -1,0 +1,63 @@
+{
+  "status": "PASS",
+  "client_files": [
+    {
+      "client": 1,
+      "rows": 1201,
+      "transfers": 600,
+      "unique_transfer_ids": 600,
+      "metrics": 600,
+      "rate_mb_per_s_min": 30.879342,
+      "rate_mb_per_s_max": 895.300546,
+      "rate_mb_per_s_mean": 356.68682467499985,
+      "rtt_ms_min": 0.101,
+      "rtt_ms_max": 133.0455,
+      "rtt_ms_mean": 0.7881654999999991
+    },
+    {
+      "client": 2,
+      "rows": 1201,
+      "transfers": 600,
+      "unique_transfer_ids": 600,
+      "metrics": 600,
+      "rate_mb_per_s_min": 20.448688,
+      "rate_mb_per_s_max": 984.763336,
+      "rate_mb_per_s_mean": 356.7420568233334,
+      "rtt_ms_min": 0.1006,
+      "rtt_ms_max": 130.6925,
+      "rtt_ms_mean": 0.7909908333333332
+    },
+    {
+      "client": 3,
+      "rows": 1201,
+      "transfers": 600,
+      "unique_transfer_ids": 600,
+      "metrics": 600,
+      "rate_mb_per_s_min": 19.965422,
+      "rate_mb_per_s_max": 1037.372378,
+      "rate_mb_per_s_mean": 369.1447435233331,
+      "rtt_ms_min": 0.0987,
+      "rtt_ms_max": 136.251,
+      "rtt_ms_mean": 0.8030801666666675
+    },
+    {
+      "client": 4,
+      "rows": 1201,
+      "transfers": 600,
+      "unique_transfer_ids": 600,
+      "metrics": 600,
+      "rate_mb_per_s_min": 31.100987,
+      "rate_mb_per_s_max": 1233.618824,
+      "rate_mb_per_s_mean": 446.7523248233328,
+      "rtt_ms_min": 0.088,
+      "rtt_ms_max": 138.3691,
+      "rtt_ms_mean": 0.7995653333333334
+    }
+  ],
+  "server_rows": 4804,
+  "server_transfers": 2400,
+  "server_metrics": 2400,
+  "cross_endpoint_id_differences": 0,
+  "invalid_client_results": 0,
+  "network_error_events": 0
+}

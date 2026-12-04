@@ -1,49 +1,58 @@
-/*
- * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
- * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Class.java to edit this template
- */
 package com.nhom5.netmonitor.network;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-/**
- *
- * @author Admin
- */
-public class Server {
-    private static final int PORT = 8888;
+
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Console server sharing SocketService with the UI; terminate using Ctrl+C. */
+public final class Server {
+    private Server() { }
 
     public static void startServer() {
-        ExecutorService pool = Executors.newCachedThreadPool();
-        try (ServerSocket serverSocket = new ServerSocket(PORT)) {
-            System.out.println("Server đang chạy tại cổng " + PORT);
-            while (true) {
-                Socket clientSocket = serverSocket.accept();
-                pool.execute(new ClientHandler(clientSocket));
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
+        try {
+            main(new String[0]);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception failure) {
+            throw new IllegalStateException("Không khởi động được server", failure);
         }
     }
 
-    private static class ClientHandler implements Runnable {
-        private Socket socket;
-        public ClientHandler(Socket socket) { this.socket = socket; }
-
-        @Override
-        public void run() {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    System.out.println("Nhận dữ liệu: " + line);
+    /** Arguments: port [newCsvPath]. */
+    public static void main(String[] args) throws Exception {
+        if (args.length > 2) throw new IllegalArgumentException("Server [port] [newCsvPath]");
+        int port = args.length > 0 ? Integer.parseInt(args[0]) : 5000;
+        var ready = new CompletableFuture<Void>();
+        var stopped = new CountDownLatch(1);
+        try (SocketCsvLog csv = args.length > 1 ? new SocketCsvLog(Path.of(args[1])) : null;
+             SocketService service = new SocketService(status -> {
+                 System.out.println(status);
+                 if (status.startsWith("Server đang")) ready.complete(null);
+                 else if (status.startsWith("Lỗi")) {
+                     ready.completeExceptionally(new IllegalStateException(status));
+                     stopped.countDown();
+                 }
+             }, event -> {
+                 System.out.println(event.type() + " · " + event.message());
+                 Agent.append(csv, event);
+             })) {
+            Thread shutdown = new Thread(() -> {
+                service.close();
+                stopped.countDown();
+            }, "socket-console-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown);
+            try {
+                service.startServer(port);
+                ready.get(10, TimeUnit.SECONDS);
+                stopped.await();
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdown);
+                } catch (IllegalStateException shuttingDown) {
+                    // JVM is already executing the hook.
                 }
-            } catch (Exception e) {
-                System.out.println("Agent đã ngắt kết nối đột ngột.");
             }
         }
     }
-    
 }

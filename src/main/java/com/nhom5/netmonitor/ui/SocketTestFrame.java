@@ -8,9 +8,14 @@ import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.geom.Path2D;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Locale;
 import javax.swing.BorderFactory;
 import javax.swing.ButtonGroup;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JFileChooser;
 import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -20,13 +25,14 @@ import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.JOptionPane;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
 /** Original Socket Test controls backed by the session TCP service. */
 public final class SocketTestFrame extends MonitorFrame {
     private final JLabel statusText = UiTheme.label("Chưa kết nối", 20, 46, 220, 30, 19, UiTheme.MUTED, true);
     private final JLabel sidebarStatus = UiTheme.label("●  Chưa kết nối", 20, 362, 320, 28, 11, UiTheme.MUTED, false);
 
-    private final JLabel count = UiTheme.label("0 bản ghi", 250, 18, 100, 28, 12, UiTheme.MUTED, false);
+    private final JLabel count = UiTheme.label("0 / 500 bản ghi", 260, 18, 170, 28, 12, UiTheme.MUTED, false);
     private JLabel transferValue;
     private JLabel transferFooter;
     private JLabel latencyValue;
@@ -36,9 +42,15 @@ public final class SocketTestFrame extends MonitorFrame {
     private String shortStatus = "Chưa kết nối";
     private long statusTimestamp;
     private long transferBytes;
-    private long firstTransferAt;
+    private long transferNanos;
+    private double maxRtt;
+    private final JLabel csvStatus = UiTheme.label("Chưa ghi CSV", 20, 104, 320, 24, 11, UiTheme.MUTED, false);
+    private JButton startCsv;
+    private JButton stopCsv;
+    private JButton measureButton;
+    private JLabel measureHint;
     private final DefaultTableModel model = new DefaultTableModel(
-            new String[]{"Thời gian", "Loại", "Nội dung", "Dung lượng", "Tốc độ card"}, 0) {
+            new String[]{"Thời gian", "Loại", "Nội dung", "Dung lượng", "Tốc độ / RTT"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
     };
 
@@ -48,6 +60,8 @@ public final class SocketTestFrame extends MonitorFrame {
         addConfiguration();
         addSummaryCards();
         addLogPanel();
+        addMeasurementControls();
+        addCsvControls();
     }
 
     private void addConfiguration() {
@@ -56,6 +70,8 @@ public final class SocketTestFrame extends MonitorFrame {
         config.add(UiTheme.label("Chế độ", 20, 55, 120, 24, 12, UiTheme.MUTED, false));
         JPanel mode = new JPanel(null); mode.setBounds(20, 80, 320, 36); mode.setBackground(UiTheme.INPUT); mode.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
         JRadioButton server = new JRadioButton("Server"), client = new JRadioButton("Client", true);
+        server.setToolTipText("Khởi động TCP Server và chờ nhiều Client kết nối");
+        client.setToolTipText("Kết nối tới IP và Port của Server đang chạy");
         for (JRadioButton radio : new JRadioButton[]{server, client}) {
             radio.setBounds(radio == server ? 0 : 160, 0, 160, 36); radio.setHorizontalAlignment(JLabel.CENTER);
             radio.setForeground(radio.isSelected() ? Color.WHITE : UiTheme.MUTED); radio.setBackground(radio.isSelected() ? UiTheme.BLUE : UiTheme.INPUT);
@@ -64,9 +80,11 @@ public final class SocketTestFrame extends MonitorFrame {
         ButtonGroup group = new ButtonGroup(); group.add(server); group.add(client);
         config.add(mode);
         config.add(UiTheme.label("Địa chỉ IP", 20, 126, 200, 22, 12, UiTheme.MUTED, false));
-        JTextField ip = field("192.168.1.30"); ip.setBounds(20, 153, 320, 36); config.add(ip);
+        JTextField ip = field("127.0.0.1"); ip.setBounds(20, 153, 320, 36); config.add(ip);
+        ip.setToolTipText("IP máy chạy Server; dùng 127.0.0.1 khi thử trên cùng máy");
         config.add(UiTheme.label("Port", 20, 194, 200, 22, 12, UiTheme.MUTED, false));
         JTextField port = field("5000"); port.setBounds(20, 221, 320, 36); config.add(port);
+        port.setToolTipText("Client và Server phải sử dụng cùng cổng TCP (1–65535)");
         JButton connect = actionButton("Connect", 20, 285, 150, 36, UiTheme.BLUE, Color.WHITE);
         JButton disconnect = actionButton("Disconnect", 186, 285, 154, 36, UiTheme.CARD, new Color(151, 66, 76));
         server.addActionListener(e -> ip.setEnabled(false));
@@ -84,16 +102,111 @@ public final class SocketTestFrame extends MonitorFrame {
                 JOptionPane.showMessageDialog(this, "Nhập địa chỉ máy chủ và port từ 1 đến 65535.");
                 return;
             }
+            resetMeasurements();
             session.runSocketAction(() -> {
                 if (listening) session.socket.startServer(number);
                 else session.socket.connect(host, number);
             });
         });
-        disconnect.addActionListener(e -> session.runSocketAction(session.socket::stop));
+        disconnect.addActionListener(e -> {
+            resetMeasurements();
+            session.runSocketAction(session.socket::stop);
+        });
         config.add(connect); config.add(disconnect);
         config.add(UiTheme.label("Trạng thái", 20, 338, 120, 30, 13, UiTheme.MUTED, false));
         sidebarStatus.setBounds(20, 362, 320, 28); config.add(sidebarStatus);
         addPageComponent(config);
+    }
+
+    private void addMeasurementControls() {
+        SurfacePanel panel = new SurfacePanel(264, 504, 360, 174);
+        panel.add(UiTheme.label("Đo truyền khối và RTT", 20, 16, 320, 26, 16, UiTheme.WHITE, true));
+        JComboBox<String> size = new JComboBox<>(new String[]{"1 MB", "8 MB", "32 MB", "64 MB"});
+        size.setSelectedIndex(1);
+        size.setBounds(20, 52, 320, 32);
+        size.setBackground(UiTheme.INPUT);
+        size.setForeground(UiTheme.WHITE);
+        size.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        size.setToolTipText("Kích thước dữ liệu thật; 1 MB = 1.000.000 byte");
+        panel.add(size);
+        measureButton = actionButton("Đo tốc độ + RTT", 20, 94, 320, 34, UiTheme.BLUE, Color.WHITE);
+        measureButton.setToolTipText("Client gửi PING rồi truyền khối tới Server; Disconnect để hủy");
+        measureButton.addActionListener(e -> {
+            long bytes = new long[]{1_000_000, 8_000_000, 32_000_000, 64_000_000}[size.getSelectedIndex()];
+            showMeasurementBusy(true);
+            session.measureSocket(bytes);
+        });
+        panel.add(measureButton);
+        measureHint = UiTheme.label("Chạy ở Client đã kết nối · Disconnect để hủy", 20, 137, 320, 24,
+                11, UiTheme.MUTED, false);
+        panel.add(measureHint);
+        addPageComponent(panel);
+    }
+
+    void showMeasurementBusy(boolean busy) {
+        measureButton.setEnabled(!busy);
+        measureHint.setText(busy ? "Đang đo đường truyền… Disconnect để hủy"
+                : "Chạy ở Client đã kết nối · Disconnect để hủy");
+    }
+
+    private void addCsvControls() {
+        SurfacePanel panel = new SurfacePanel(264, 694, 360, 202);
+        panel.add(UiTheme.label("Ghi nhật ký CSV", 20, 16, 320, 26, 16, UiTheme.WHITE, true));
+        startCsv = actionButton("Bắt đầu ghi", 20, 56, 150, 34, UiTheme.BLUE, Color.WHITE);
+        stopCsv = actionButton("Dừng ghi", 186, 56, 154, 34, UiTheme.CARD, UiTheme.MUTED);
+        stopCsv.setEnabled(false);
+        startCsv.setToolTipText("Ghi mọi sự kiện mới vào tệp CSV, kể cả khi bảng vượt 500 dòng");
+        startCsv.addActionListener(e -> {
+            Path path = chooseCsv("Chọn tệp CSV mới", "socket-live.csv", false);
+            if (path == null) return;
+            startCsv.setEnabled(false);
+            csvStatus.setText("Đang mở tệp CSV…");
+            session.startSocketCsv(path);
+        });
+        stopCsv.addActionListener(e -> {
+            stopCsv.setEnabled(false);
+            session.stopSocketCsv();
+        });
+        panel.add(startCsv);
+        panel.add(stopCsv);
+        panel.add(csvStatus);
+        panel.add(UiTheme.label("Ghi liên tục không giới hạn 500 dòng của bảng.", 20, 141, 320, 22,
+                11, UiTheme.MUTED, false));
+        panel.add(UiTheme.label("Xuất CSV: lưu tối đa 500 bản ghi đang hiển thị.", 20, 165, 320, 22,
+                11, UiTheme.MUTED, false));
+        addPageComponent(panel);
+    }
+
+    private Path chooseCsv(String title, String filename, boolean allowOverwrite) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle(title);
+        chooser.setFileFilter(new FileNameExtensionFilter("CSV (*.csv)", "csv"));
+        chooser.setSelectedFile(new java.io.File(filename));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return null;
+        Path path = chooser.getSelectedFile().toPath().toAbsolutePath();
+        if (!path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".csv")) {
+            path = path.resolveSibling(path.getFileName() + ".csv");
+        }
+        if (Files.exists(path)) {
+            if (!allowOverwrite) {
+                JOptionPane.showMessageDialog(this, "Hãy chọn tên tệp mới để bắt đầu ghi CSV.");
+                return null;
+            }
+            if (JOptionPane.showConfirmDialog(this, "Ghi đè tệp " + path.getFileName() + "?",
+                    "Xuất CSV", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return null;
+        }
+        return path;
+    }
+
+    void showCsvState(boolean recording, String message) {
+        startCsv.setEnabled(!recording);
+        stopCsv.setEnabled(recording);
+        csvStatus.setText(message);
+        csvStatus.setToolTipText(message);
+    }
+
+    void showSocketMessage(String message) {
+        JOptionPane.showMessageDialog(this, message);
     }
 
     private void addSummaryCards() {
@@ -128,6 +241,13 @@ public final class SocketTestFrame extends MonitorFrame {
         log.add(count);
         JButton clear = actionButton("Xóa nhật ký", 592, 18, 164, 36, UiTheme.CARD, UiTheme.MUTED);
         log.add(clear);
+        JButton export = actionButton("Xuất CSV", 444, 18, 136, 36, UiTheme.CARD, UiTheme.MUTED);
+        export.setToolTipText("Xuất tối đa 500 bản ghi đang hiển thị; dùng Ghi CSV để giữ toàn bộ phiên");
+        export.addActionListener(e -> {
+            Path path = chooseCsv("Xuất bảng nhật ký", "socket-export.csv", true);
+            if (path != null) session.exportSocketCsv(path);
+        });
+        log.add(export);
         JTable table = new JTable(model);
         table.setRowHeight(36); table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS); table.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         table.setBackground(UiTheme.CARD); table.setForeground(UiTheme.WHITE); table.setGridColor(UiTheme.EDGE);
@@ -149,7 +269,8 @@ public final class SocketTestFrame extends MonitorFrame {
         log.setComponentZOrder(emptyState, 0);
         clear.addActionListener(e -> {
             model.setRowCount(0);
-            count.setText("0 bản ghi");
+            session.clearSocketEvents();
+            count.setText("0 / 500 bản ghi");
             emptyState.setVisible(true);
         });
         logScroll = scroll;
@@ -176,6 +297,10 @@ public final class SocketTestFrame extends MonitorFrame {
     }
 
     void showSocketStatus(String status) {
+        if (status.startsWith("Đang kết nối") || status.startsWith("Đang khởi động")
+                || status.startsWith("Đã ngắt") || status.startsWith("Lỗi") || status.startsWith("Mất")) {
+            resetMeasurements();
+        }
         String shortStatus = status.startsWith("Server") ? "Đang lắng nghe"
                 : status.startsWith("Đã kết nối") ? "Đã kết nối"
                 : status.startsWith("Lỗi") || status.startsWith("Mất") ? "Lỗi kết nối"
@@ -192,29 +317,58 @@ public final class SocketTestFrame extends MonitorFrame {
     }
 
     void refreshHeaderStatus() {
-        showStatus("Đang giám sát", statusTimestamp);
+        showStatus("TCP · " + shortStatus, statusTimestamp);
     }
 
     void appendEvent(SocketService.Event event) {
+        if (event.type().startsWith("Lỗi")) showMeasurementBusy(false);
         if (model.getRowCount() >= 500) model.removeRow(0);
         SocketService.Metrics sample = event.metrics();
         String rate = sample == null ? "--" : TrafficChart.rate(sample.recvBytesPerSec())
                 + " ↓ / " + TrafficChart.rate(sample.sentBytesPerSec()) + " ↑";
-        model.addRow(new Object[] {formatTime(System.currentTimeMillis()), event.type(), event.message(),
+        SocketService.TransferResult result = event.result();
+        if (result != null) {
+            rate = String.format(Locale.ROOT, "%.2f MB/s", result.megabytesPerSecond());
+            if (result.rttMillis() >= 0) rate += String.format(Locale.ROOT, " · RTT %.3f ms", result.rttMillis());
+        }
+        model.addRow(new Object[] {formatTime(event.timestampMillis()), event.type(), event.message(),
             event.bytes() > 0 ? event.bytes() + " B" : "--", rate});
-        count.setText(model.getRowCount() + " bản ghi");
+        count.setText(model.getRowCount() + " / 500 bản ghi");
         emptyState.setVisible(false);
-        if (event.bytes() > 0) {
-            long now = System.currentTimeMillis();
-            if (firstTransferAt == 0) firstTransferAt = now;
-            transferBytes += event.bytes();
-            double seconds = Math.max(1.0, (now - firstTransferAt) / 1000.0);
-            double bytesPerSecond = transferBytes / seconds;
-            transferValue.setText(TrafficChart.rate(bytesPerSecond));
-            transferFooter.setText("Trung bình " + TrafficChart.rate(bytesPerSecond));
+        if (result != null) {
+            showMeasurementBusy(false);
+            transferBytes += result.payloadBytes();
+            transferNanos += result.durationNanos();
+            transferValue.setText(String.format(Locale.ROOT, "%.2f MB/s", result.megabytesPerSecond()));
+            transferValue.setForeground(UiTheme.GREEN);
+            double average = transferNanos > 0 ? transferBytes * 1000.0 / transferNanos : 0;
+            transferFooter.setText(String.format(Locale.ROOT, "Trung bình %.2f MB/s", average));
+            if (result.rttMillis() >= 0) {
+                maxRtt = Math.max(maxRtt, result.rttMillis());
+                latencyValue.setText(String.format(Locale.ROOT, "%.3f ms", result.rttMillis()));
+                latencyValue.setForeground(UiTheme.GREEN);
+                latencyFooter.setText(String.format(Locale.ROOT, "Cao nhất %.3f ms", maxRtt));
+            } else {
+                latencyValue.setText("--");
+                latencyFooter.setText("RTT hiển thị ở Client");
+            }
         }
         logScroll.revalidate();
         logScroll.repaint();
+    }
+
+    private void resetMeasurements() {
+        if (measureButton != null) showMeasurementBusy(false);
+        transferBytes = 0;
+        transferNanos = 0;
+        maxRtt = 0;
+        if (transferValue == null) return;
+        transferValue.setText("--");
+        transferValue.setForeground(UiTheme.MUTED);
+        transferFooter.setText("Trung bình -- MB/s");
+        latencyValue.setText("--");
+        latencyValue.setForeground(UiTheme.MUTED);
+        latencyFooter.setText("Cao nhất -- ms");
     }
 
     private static JTextField field(String text) {

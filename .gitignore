@@ -5,6 +5,7 @@
 *.class
 *.log
 *.csv
+!docs/testing/results/*.csv
 .DS_Store
 Thumbs.db
 
