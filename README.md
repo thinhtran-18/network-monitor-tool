@@ -6,17 +6,20 @@
 
 ## Trạng thái hiện tại
 
-- Dashboard hiển thị mẫu băng thông thực tế theo card qua OSHI; chọn card đang hoạt động. Biểu đồ JFreeChart hiển thị 60 giây gần nhất.
-- Connections quét kết nối thực tế định kỳ, cho phép lọc TCP/UDP và tìm IP, port, PID.
-- Statistics tính trung bình, cực đại và dung lượng theo phiên kể từ khi chọn card. Có thể xem biểu đồ 1, 5 hoặc 15 phút, đếm kết nối theo IP/port đầu bên kia và xuất CSV lịch sử tối đa 15 phút.
-- Socket Test truyền các mẫu tốc độ card thực qua TCP JSON một dòng giữa client và server. Chưa đo tốc độ truyền khối dữ liệu, độ trễ, hoặc thống kê lưu lượng theo IP/port; chưa kết nối với Agent/Server demo cũ.
-- Chưa có xác thực hoặc mã hóa cho Socket Test; chỉ dùng trong mạng thử nghiệm tin cậy.
+- **Giao diện chung:** Xây dựng bằng **Java Swing** kết hợp **JFreeChart** trên một cửa sổ duy nhất (`MonitorWindow`), chuyển trang không nhấp nháy và hỗ trợ co giãn theo kích thước màn hình.
+- **Dashboard:** Hiển thị tốc độ Download/Upload, tốc độ cao nhất, tổng dữ liệu phiên, phần trăm băng thông và thông số card mạng (IPv4, MAC, tốc độ liên kết, số gói tin, lỗi) theo thời gian thực qua OSHI; tự chọn card đang hoạt động. Biểu đồ JFreeChart dạng đường cong (`XYSplineRenderer`) có tô vùng nền và tooltip chi tiết khi rê chuột cho 60 giây gần nhất.
+- **Connections:** Quét kết nối TCP/UDP thực tế định kỳ (kèm nút làm mới thủ công), hỗ trợ lọc theo giao thức (Tất cả / TCP / UDP), trạng thái (`ESTABLISHED`, `LISTEN`, `TIME_WAIT`, `CLOSE_WAIT`) và tìm kiếm theo IP, port, PID.
+- **Statistics:** Tính trung bình, cực đại và tổng dung lượng theo phiên kể từ khi chọn card; giao diện có các mức chọn khung thời gian (`15 phút`, `1 giờ`, `6 giờ`, `24 giờ`, `7 ngày`, trong đó bộ đệm phiên hiện lưu tối đa 15 phút gần nhất), đếm top kết nối theo IP/port đầu bên kia và xuất CSV lịch sử.
+- **Socket Test:** Truyền/nhận các mẫu tốc độ card thực qua TCP JSON một dòng giữa Server và Client, hiển thị trạng thái, tốc độ truyền trung bình và bảng nhật ký. Chưa hoàn thiện chức năng đo tốc độ truyền khối dữ liệu, đo độ trễ (`ms` hiện để `--`) hay ghi log CSV riêng cho Socket Test; chưa nối với `Agent`/`Server` demo ban đầu.
+- **Tiện ích băng thông (`monitor.bandwidth`):** Đã bổ sung `BandwidthHistory`, `MultiCardTracker` và công cụ console `AccuracyBenchmark` (xuất CSV để đối chiếu số liệu với Task Manager / Resource Monitor).
+- **Bảo mật:** Chưa có xác thực hoặc mã hóa cho Socket Test; chỉ dùng trong mạng thử nghiệm tin cậy.
 
 ## Công nghệ
 
 - Java 17 trở lên; Maven biên dịch mã nguồn với `release 17`.
-- Apache NetBeans 31 hoặc IDE hỗ trợ Maven.
-- OSHI 7.6.1 để đọc thông tin hệ điều hành và kết nối mạng.
+- Giao diện desktop: **Java Swing** (`javax.swing.*`) + Java2D, không dùng file `.form`.
+- Apache NetBeans (hoặc IDE hỗ trợ Maven).
+- OSHI 7.6.1 để đọc thông tin hệ điều hành, card mạng và kết nối TCP/UDP.
 - JFreeChart 1.5.6 cho biểu đồ; Gson 2.15.0 cho bản tin JSON.
 - Môi trường đối chiếu theo kế hoạch: Windows.
 
@@ -60,7 +63,7 @@ Lệnh `java -jar` mở giao diện giám sát. Chọn card mạng đang hoạt 
 
 ### Thử Socket
 
-Mở ứng dụng trên hai máy cùng mạng (hoặc hai cửa sổ trên cùng máy). Ở máy nhận chọn **Socket Test → Server**, nhập port rồi khởi động. Ở máy gửi chọn **Client**, nhập IP máy nhận và cùng port rồi kết nối. Chọn card mạng ở Dashboard của máy gửi; nhật ký server hiển thị mẫu tốc độ. Khi thử trên cùng máy dùng IP `127.0.0.1`. Cấu hình firewall nếu cần.
+Mở ứng dụng trên hai máy cùng mạng (hoặc hai cửa sổ trên cùng máy). Ở máy nhận chọn **Socket Test → Server**, nhập port (mặc định trên form là `5000`) rồi nhấn **Connect**. Ở máy gửi chọn **Client**, nhập IP máy nhận và cùng port rồi nhấn **Connect**. Chọn card mạng ở Dashboard của máy gửi; nhật ký server hiển thị mẫu tốc độ. Khi thử trên cùng máy đổi IP từ giá trị mặc định sang `127.0.0.1`. Cấu hình firewall nếu cần.
 
 ## Cấu trúc dự án
 
@@ -83,3 +86,7 @@ Sản phẩm bàn giao theo tuần và ranh giới các module được ghi tron
 ## Lưu ý dữ liệu
 
 Ứng dụng hiển thị địa chỉ IP, port và PID trên máy đang chạy. Không đưa ảnh chụp chưa che thông tin máy, địa chỉ IP cá nhân hoặc log thực tế lên repo công khai.
+
+## Giấy phép
+
+Dự án phát hành theo giấy phép [MIT License](LICENSE).
