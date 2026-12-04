@@ -18,7 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.swing.SwingUtilities;
 
-/** Shares one set of monitors and the current session across Huyền's four views. */
+/** Shares monitors and data across the pages hosted in one main window. */
 final class MonitorSession {
     static final long HISTORY_MILLIS = 15 * 60 * 1000L;
     private final MonitorFrame[] pages = new MonitorFrame[4];
@@ -27,6 +27,7 @@ final class MonitorSession {
         thread.setDaemon(true);
         return thread;
     });
+    private final MonitorWindow window;
     final SocketService socket = new SocketService(
             status -> onEdt(() -> socketPage().showSocketStatus(status)),
             event -> onEdt(() -> socketPage().appendEvent(event)));
@@ -44,6 +45,13 @@ final class MonitorSession {
     private String selectedCard;
     private String bandwidthStatus = "Đang tìm card mạng";
 
+    private List<InterfaceInfo> availableCards = List.of();
+    private InterfaceInfo defaultCard;
+
+    private MonitorSession() {
+        window = new MonitorWindow(this);
+    }
+
     static void launch(int page) {
         SwingUtilities.invokeLater(() -> {
             MonitorSession session = new MonitorSession();
@@ -53,6 +61,7 @@ final class MonitorSession {
     }
 
     void show(int page) {
+        if (closed || page < 0 || page >= pages.length) return;
         MonitorFrame next = pages[page];
         if (next == null) {
             next = switch (page) {
@@ -62,13 +71,17 @@ final class MonitorSession {
                 case 3 -> new SocketTestFrame(this);
                 default -> throw new IllegalArgumentException("Unknown page");
             };
+            next.prepareResponsiveLayout();
             pages[page] = next;
+            window.addPage(page, next);
         }
-        if (current == next) return;
-        if (current != null) current.setVisible(false);
         current = next;
+        window.showPage(page, next);
         refresh();
-        current.setVisible(true);
+    }
+
+    void showStatus(MonitorFrame page, String status, long timestamp) {
+        if (!closed && current == page) window.showStatus(page, status, timestamp);
     }
 
     private void start() {
@@ -122,9 +135,6 @@ final class MonitorSession {
         }
     }
 
-    private List<InterfaceInfo> availableCards = List.of();
-    private InterfaceInfo defaultCard;
-
     void loadCards(DashboardFrame dashboard) {
         dashboard.setCards(availableCards, availableCards.stream()
                 .filter(card -> Objects.equals(selectedCard, card.id())).findFirst().orElse(defaultCard));
@@ -170,23 +180,43 @@ final class MonitorSession {
             dashboard.showHistory(List.copyOf(history));
         } else if (current instanceof ConnectionsFrame table) {
             table.setConnections(rows);
-            table.showStatus(connectionError ? "Lỗi đọc kết nối" : connectionsAt == 0 ? "Đang quét" : "Dữ liệu thật", connectionsAt);
+            table.showStatus(connectionError ? "Lỗi đọc kết nối" : connectionsAt == 0 ? "Đang quét" : "Đang giám sát", connectionsAt);
         } else if (current instanceof StatisticsFrame statistics) {
             statistics.showData(List.copyOf(history), rows, received, sent,
                     samples == 0 ? 0 : downSum / samples, samples == 0 ? 0 : upSum / samples, downMax, upMax);
-            statistics.showStatus(latest == null ? bandwidthStatus : "Dữ liệu thật",
+            statistics.showStatus(latest == null ? bandwidthStatus : "Đang giám sát",
                     latest == null ? 0 : latest.timestampMillis());
+        } else if (current instanceof SocketTestFrame socketPage) {
+            socketPage.refreshHeaderStatus();
         }
     }
 
     void runSocketAction(Runnable action) { worker.execute(action); }
 
+    void refreshConnections() {
+        worker.execute(() -> {
+            if (closed || connections == null) return;
+            try {
+                List<ConnectionInfo> snapshot = connections.scan(new ConnectionFilter("", null));
+                onEdt(() -> {
+                    rows = snapshot;
+                    connectionsAt = System.currentTimeMillis();
+                    connectionError = false;
+                    if (current instanceof ConnectionsFrame || current instanceof StatisticsFrame) refresh();
+                });
+            } catch (RuntimeException failure) {
+                onEdt(() -> {
+                    connectionError = true;
+                    if (current instanceof ConnectionsFrame || current instanceof StatisticsFrame) refresh();
+                });
+            }
+        });
+    }
+
     void close() {
         if (closed) return;
         closed = true;
-        for (MonitorFrame frame : pages) {
-            if (frame != null) frame.dispose();
-        }
+        window.dispose();
         worker.execute(() -> {
             socket.close();
             if (connections != null) connections.close();

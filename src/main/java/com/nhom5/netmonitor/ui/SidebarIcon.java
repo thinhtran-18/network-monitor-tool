@@ -2,27 +2,31 @@ package com.nhom5.netmonitor.ui;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
-import javax.swing.JComponent;
+import javax.swing.Icon;
 
-/** Small vector icons matched to the Figma sidebar navigation. */
-final class SidebarIcon extends JComponent {
+/** Vector icon used by the navigation buttons. */
+final class SidebarIcon implements Icon {
     enum Kind { DASHBOARD, CONNECTIONS, STATISTICS, SOCKET }
 
     private final Kind kind;
     private final Color color;
 
-    SidebarIcon(Kind kind, Color color, int x, int y) {
+    SidebarIcon(Kind kind, Color color) {
         this.kind = kind;
         this.color = color;
-        setBounds(x, y, 24, 24);
-        setOpaque(false);
     }
 
-    @Override protected void paintComponent(Graphics graphics) {
+    @Override public int getIconWidth() { return 24; }
+    @Override public int getIconHeight() { return 24; }
+
+    @Override
+    public void paintIcon(Component component, Graphics graphics, int x, int y) {
         Graphics2D g = (Graphics2D) graphics.create();
+        g.translate(x, y);
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setColor(color);
         g.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));

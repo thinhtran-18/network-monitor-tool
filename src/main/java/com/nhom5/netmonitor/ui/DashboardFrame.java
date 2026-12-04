@@ -33,6 +33,8 @@ public final class DashboardFrame extends MonitorFrame {
         Card traffic = new Card(264, 224, 752, 652);
         traffic.add(label("Lưu lượng mạng theo thời gian", 20, 20, 360, 28, 17, WHITE, true));
         traffic.add(label("Download  /  Upload · 60 giây", 486, 20, 246, 26, 12, MUTED, false));
+        chart.enableHoverDetails();
+        chart.enableAreaFill();
         traffic.add(chart);
         addPageComponent(traffic);
         addPageComponent(network);
@@ -56,10 +58,10 @@ public final class DashboardFrame extends MonitorFrame {
         totals.sent.setText(sample == null ? "--" : TrafficChart.volume(sent));
         usage.update(sample);
         network.update(sample, status);
-        showStatus(sample == null ? status : "Dữ liệu thật", sample == null ? 0 : sample.timestampMillis());
+        showStatus(sample == null ? status : "Đang giám sát", sample == null ? 0 : sample.timestampMillis());
     }
 
-    void showHistory(List<BandwidthSample> history) { chart.showSamples(history, 60_000); }
+    void showHistory(List<BandwidthSample> history) { chart.showSamples(history, 60_000, true); }
 
     private static class Card extends JPanel {
         Card(int x, int y, int w, int h) { setLayout(null); setBounds(x, y, w, h); setOpaque(false); }
