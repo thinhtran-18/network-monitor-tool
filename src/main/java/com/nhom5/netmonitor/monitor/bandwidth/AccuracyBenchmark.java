@@ -3,6 +3,8 @@ package com.nhom5.netmonitor.monitor.bandwidth;
 import com.nhom5.netmonitor.core.BandwidthSample;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.net.NetworkInterface;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,19 +42,25 @@ public final class AccuracyBenchmark {
         BandwidthMonitor monitor = new BandwidthMonitor(1000);
         BandwidthHistory history = new BandwidthHistory(seconds + 10);
 
-        // Chọn card
+        // Chọn card: ưu tiên card vật lý đang hoạt động (không phải filter/virtual/miniport/qos)
         var cards = monitor.listInterfaces();
         BandwidthMonitor.InterfaceInfo chosen = null;
+        BandwidthMonitor.InterfaceInfo fallbackMatch = null;
         for (var card : cards) {
-            if (cardFilter != null && card.displayName().contains(cardFilter)) {
-                chosen = card;
-                break;
-            }
-            if (card.speedBitsPerSec() > 0 && !card.displayName().toLowerCase().contains("virtual")
-                    && !card.displayName().toLowerCase().contains("filter")) {
+            boolean isPhysical = isPhysicalActiveAdapter(card);
+            if (cardFilter != null) {
+                if (card.displayName().contains(cardFilter)) {
+                    if (isPhysical) {
+                        chosen = card;
+                        break;
+                    }
+                    if (fallbackMatch == null) fallbackMatch = card;
+                }
+            } else if (card.speedBitsPerSec() > 0 && isPhysical) {
                 if (chosen == null) chosen = card;
             }
         }
+        if (chosen == null) chosen = fallbackMatch;
         if (chosen == null && !cards.isEmpty()) chosen = cards.get(0);
         if (chosen == null) {
             System.err.println("Khong tim thay card mang.");
@@ -134,6 +142,20 @@ public final class AccuracyBenchmark {
                     stats.avgRecvBytesPerSec(), stats.avgSentBytesPerSec());
             w.printf(Locale.ROOT, "# Max recv: %.2f B/s, Max sent: %.2f B/s%n",
                     stats.maxRecvBytesPerSec(), stats.maxSentBytesPerSec());
+        }
+    }
+
+    private static boolean isPhysicalActiveAdapter(BandwidthMonitor.InterfaceInfo card) {
+        String lower = card.displayName().toLowerCase(Locale.ROOT);
+        if (lower.contains("virtual") || lower.contains("filter")
+                || lower.contains("miniport") || lower.contains("qos") || lower.contains("scheduler")) {
+            return false;
+        }
+        try {
+            NetworkInterface ni = NetworkInterface.getByName(card.id());
+            return ni != null && ni.isUp() && !ni.isLoopback();
+        } catch (SocketException e) {
+            return false;
         }
     }
 
