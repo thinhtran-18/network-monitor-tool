@@ -54,7 +54,7 @@ public final class BandwidthHistory {
     private long sessionTotalSent;
     private long sessionFirstTimestamp = -1;
     private long sessionLastTimestamp;
-    private BandwidthSample firstSample;
+    private BandwidthSample lastSample;
 
     /** Mặc định giữ tối đa 900 mẫu (15 phút ở tần suất 1 giây). */
     public BandwidthHistory() {
@@ -83,13 +83,13 @@ public final class BandwidthHistory {
         sessionLastTimestamp = sample.timestampMillis();
         if (sessionFirstTimestamp < 0) {
             sessionFirstTimestamp = sample.timestampMillis();
-            firstSample = sample;
         }
-        // Tính tổng byte nhận/gửi trong phiên dựa trên chênh lệch counter
-        if (firstSample != null) {
-            sessionTotalRecv = Math.max(0, sample.totalBytesRecv() - firstSample.totalBytesRecv());
-            sessionTotalSent = Math.max(0, sample.totalBytesSent() - firstSample.totalBytesSent());
+        // Cộng dồn delta byte dương giữa hai mẫu liên tiếp (an toàn khi counter bị reset)
+        if (lastSample != null) {
+            sessionTotalRecv += Math.max(0, sample.totalBytesRecv() - lastSample.totalBytesRecv());
+            sessionTotalSent += Math.max(0, sample.totalBytesSent() - lastSample.totalBytesSent());
         }
+        lastSample = sample;
         // Giữ giới hạn bộ nhớ cho biểu đồ
         if (samples.size() >= maxSamples) {
             samples.removeFirst();
@@ -159,6 +159,7 @@ public final class BandwidthHistory {
         long totalRecv = 0, totalSent = 0;
         BandwidthSample first = window.get(0);
         BandwidthSample last = window.get(window.size() - 1);
+        BandwidthSample prev = null;
         for (BandwidthSample s : window) {
             rSum += s.recvBytesPerSec();
             sSum += s.sentBytesPerSec();
@@ -166,9 +167,12 @@ public final class BandwidthHistory {
             sMax = Math.max(sMax, s.sentBytesPerSec());
             rMin = Math.min(rMin, s.recvBytesPerSec());
             sMin = Math.min(sMin, s.sentBytesPerSec());
+            if (prev != null) {
+                totalRecv += Math.max(0, s.totalBytesRecv() - prev.totalBytesRecv());
+                totalSent += Math.max(0, s.totalBytesSent() - prev.totalBytesSent());
+            }
+            prev = s;
         }
-        totalRecv = Math.max(0, last.totalBytesRecv() - first.totalBytesRecv());
-        totalSent = Math.max(0, last.totalBytesSent() - first.totalBytesSent());
         return new Stats(window.size(), totalRecv, totalSent,
                 rSum / window.size(), sSum / window.size(),
                 rMax, sMax, rMin, sMin,
@@ -187,7 +191,7 @@ public final class BandwidthHistory {
         sessionTotalRecv = sessionTotalSent = 0;
         sessionFirstTimestamp = -1;
         sessionLastTimestamp = 0;
-        firstSample = null;
+        lastSample = null;
     }
 
     private static Stats emptyStats() {

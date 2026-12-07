@@ -3,8 +3,10 @@ package com.nhom5.netmonitor.ui;
 import com.nhom5.netmonitor.core.BandwidthSample;
 import com.nhom5.netmonitor.core.ConnectionFilter;
 import com.nhom5.netmonitor.core.ConnectionInfo;
+import com.nhom5.netmonitor.monitor.bandwidth.BandwidthHistory;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor.InterfaceInfo;
+import com.nhom5.netmonitor.monitor.bandwidth.MultiCardTracker;
 import com.nhom5.netmonitor.monitor.connection.ConnectionMonitor;
 import com.nhom5.netmonitor.network.SocketService;
 import com.nhom5.netmonitor.network.SocketCsvLog;
@@ -54,10 +56,7 @@ final class MonitorSession {
     private List<ConnectionInfo> rows = List.of();
     private boolean connectionError;
     private long connectionsAt;
-    private final ArrayDeque<BandwidthSample> history = new ArrayDeque<>();
-    private BandwidthSample latest;
-    private long received, sent, samples;
-    private double downSum, upSum, downMax, upMax;
+    private final MultiCardTracker bandwidthTracker = new MultiCardTracker(900);
     private String selectedCard;
     private String bandwidthStatus = "Đang tìm card mạng";
 
@@ -159,31 +158,15 @@ final class MonitorSession {
     void select(InterfaceInfo card) {
         if (card == null || Objects.equals(selectedCard, card.id())) return;
         selectedCard = card.id();
-        history.clear();
-        latest = null;
-        received = sent = samples = 0;
-        downSum = upSum = downMax = upMax = 0;
-        bandwidthStatus = "Đang lấy mẫu";
+        BandwidthHistory cardHistory = bandwidthTracker.getHistory(selectedCard);
+        bandwidthStatus = (cardHistory == null || cardHistory.latest() == null) ? "Đang lấy mẫu" : "Đang giám sát";
         worker.execute(() -> bandwidth.selectInterfaces(Set.of(card.id())));
         refresh();
     }
 
     private void accept(BandwidthSample sample) {
         if (!Objects.equals(sample.interfaceId(), selectedCard)) return;
-        if (latest != null) {
-            received += Math.max(0, sample.totalBytesRecv() - latest.totalBytesRecv());
-            sent += Math.max(0, sample.totalBytesSent() - latest.totalBytesSent());
-        }
-        latest = sample;
-        samples++;
-        downSum += sample.recvBytesPerSec();
-        upSum += sample.sentBytesPerSec();
-        downMax = Math.max(downMax, sample.recvBytesPerSec());
-        upMax = Math.max(upMax, sample.sentBytesPerSec());
-        history.addLast(sample);
-        while (!history.isEmpty() && history.getFirst().timestampMillis() < sample.timestampMillis() - HISTORY_MILLIS) {
-            history.removeFirst();
-        }
+        bandwidthTracker.accept(sample);
         socket.send(sample);
         if (current instanceof DashboardFrame || current instanceof StatisticsFrame) refresh();
     }
@@ -191,15 +174,25 @@ final class MonitorSession {
     private SocketTestFrame socketPage() { return (SocketTestFrame) pages[3]; }
 
     private void refresh() {
+        BandwidthHistory cardHistory = selectedCard == null ? null : bandwidthTracker.getHistory(selectedCard);
+        BandwidthSample latest = cardHistory == null ? null : cardHistory.latest();
+        BandwidthHistory.Stats stats = cardHistory == null ? null : cardHistory.sessionStats();
+        List<BandwidthSample> window = cardHistory == null ? List.of() : cardHistory.snapshot(HISTORY_MILLIS);
+        long received = stats == null ? 0 : stats.totalBytesRecv();
+        long sent = stats == null ? 0 : stats.totalBytesSent();
+        double avgDown = stats == null ? 0 : stats.avgRecvBytesPerSec();
+        double avgUp = stats == null ? 0 : stats.avgSentBytesPerSec();
+        double downMax = stats == null ? 0 : stats.maxRecvBytesPerSec();
+        double upMax = stats == null ? 0 : stats.maxSentBytesPerSec();
+
         if (current instanceof DashboardFrame dashboard) {
             dashboard.showSample(latest, received, sent, downMax, upMax, bandwidthStatus);
-            dashboard.showHistory(List.copyOf(history));
+            dashboard.showHistory(window);
         } else if (current instanceof ConnectionsFrame table) {
             table.setConnections(rows);
             table.showStatus(connectionError ? "Lỗi đọc kết nối" : connectionsAt == 0 ? "Đang quét" : "Đang giám sát", connectionsAt);
         } else if (current instanceof StatisticsFrame statistics) {
-            statistics.showData(List.copyOf(history), rows, received, sent,
-                    samples == 0 ? 0 : downSum / samples, samples == 0 ? 0 : upSum / samples, downMax, upMax);
+            statistics.showData(window, rows, received, sent, avgDown, avgUp, downMax, upMax);
             statistics.showStatus(latest == null ? bandwidthStatus : "Đang giám sát",
                     latest == null ? 0 : latest.timestampMillis());
         } else if (current instanceof SocketTestFrame socketPage) {
