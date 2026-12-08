@@ -1,13 +1,29 @@
 package com.nhom5.netmonitor.core;
 
-/** Nhận sự kiện cập nhật băng thông. Được gọi trên thread nền, không phải EDT. */
+/**
+ * Interface lắng nghe sự kiện cập nhật băng thông từ {@code BandwidthMonitor}.
+ *
+ * <p>Lưu ý: các phương thức của listener được gọi trên thread nền đang lấy mẫu,
+ * không phải Event Dispatch Thread (EDT) của Swing. Nếu cập nhật UI, lớp triển khai
+ * cần tự chuyển sang EDT bằng {@code SwingUtilities.invokeLater(...)}.
+ */
 @FunctionalInterface
 public interface BandwidthListener {
 
-    /** Có mẫu băng thông mới cho một card. */
+    /**
+     * Được gọi mỗi khi có mẫu băng thông mới cho một card mạng đang theo dõi.
+     *
+     * @param sample dữ liệu băng thông vừa đo được
+     */
     void onBandwidthSample(BandwidthSample sample);
 
-    /** Có lỗi khi lấy mẫu (mặc định bỏ qua). */
+    /**
+     * Được gọi khi xảy ra lỗi trong quá trình lấy mẫu (ví dụ: không đọc được card hoặc card bị ngắt).
+     * Mặc định bỏ qua để các listener đơn giản không bắt buộc phải cài đặt.
+     *
+     * @param interfaceId mã card gặp lỗi, hoặc {@code null} nếu lỗi xảy ra ở vòng lặp chung
+     * @param error       ngoại lệ mô tả nguyên nhân lỗi
+     */
     default void onBandwidthError(String interfaceId, Throwable error) {
     }
 }

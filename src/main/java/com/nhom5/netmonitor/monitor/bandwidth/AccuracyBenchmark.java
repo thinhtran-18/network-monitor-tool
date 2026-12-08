@@ -14,15 +14,16 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
- * Bài kiểm thử đối chiếu độ chính xác với Task Manager / Resource Monitor.
+ * Công cụ kiểm thử đối chiếu độ chính xác phép đo băng thông với Task Manager / Resource Monitor.
  *
- * <p>Chạy BandwidthMonitor liên tục trong khoảng thời gian cho trước, ghi kết quả
- * ra file CSV, đồng thời in ra console để người dùng so sánh bằng mắt với Task Manager.
+ * <p>Chạy {@link BandwidthMonitor} liên tục trong khoảng thời gian cho trước, ghi kết quả
+ * ra file CSV và in ra console để người dùng so sánh trực tiếp với Task Manager.
  *
- * <p>Kết quả ghi gồm: thời gian, tên card, recv B/s, sent B/s, usage%, interval (ms),
- * tổng byte recv, tổng byte sent. Cuối file ghi thống kê tổng hợp.
+ * <p>Dữ liệu xuất ra gồm: thời gian, mã card, tốc độ nhận/gửi (B/s), % sử dụng,
+ * tổng byte nhận/gửi và phần thống kê tổng hợp cuối phiên.
  *
  * <p>Sản phẩm tuần 4 — Nguyễn Quang Huy.
  *
@@ -34,6 +35,12 @@ public final class AccuracyBenchmark {
     private AccuracyBenchmark() {
     }
 
+    /**
+     * Điểm chạy công cụ benchmark đối chiếu.
+     *
+     * @param args {@code [0]} số giây đo (mặc định 30), {@code [1]} từ khóa tên card,
+     *             {@code [2]} đường dẫn file CSV xuất ra (mặc định {@code accuracy_benchmark.csv})
+     */
     public static void main(String[] args) throws Exception {
         int seconds = args.length > 0 ? Integer.parseInt(args[0]) : 30;
         String cardFilter = args.length > 1 ? args[1] : null;
@@ -42,26 +49,8 @@ public final class AccuracyBenchmark {
         BandwidthMonitor monitor = new BandwidthMonitor(1000);
         BandwidthHistory history = new BandwidthHistory(seconds + 10);
 
-        // Chọn card: ưu tiên card vật lý đang hoạt động (không phải filter/virtual/miniport/qos)
-        var cards = monitor.listInterfaces();
-        BandwidthMonitor.InterfaceInfo chosen = null;
-        BandwidthMonitor.InterfaceInfo fallbackMatch = null;
-        for (var card : cards) {
-            boolean isPhysical = isPhysicalActiveAdapter(card);
-            if (cardFilter != null) {
-                if (card.displayName().contains(cardFilter)) {
-                    if (isPhysical) {
-                        chosen = card;
-                        break;
-                    }
-                    if (fallbackMatch == null) fallbackMatch = card;
-                }
-            } else if (card.speedBitsPerSec() > 0 && isPhysical) {
-                if (chosen == null) chosen = card;
-            }
-        }
-        if (chosen == null) chosen = fallbackMatch;
-        if (chosen == null && !cards.isEmpty()) chosen = cards.get(0);
+        // Chọn card phù hợp: ưu tiên card vật lý đang hoạt động thay vì card ảo/filter
+        BandwidthMonitor.InterfaceInfo chosen = selectCard(monitor.listInterfaces(), cardFilter);
         if (chosen == null) {
             System.err.println("Khong tim thay card mang.");
             System.exit(1);
@@ -77,10 +66,10 @@ public final class AccuracyBenchmark {
         System.out.printf("%-12s %12s %12s %8s%n", "Thoi gian", "Recv (B/s)", "Sent (B/s)", "Usage%");
         System.out.println("------------------------------------------------------------");
 
+        // Ghi nhận mỗi mẫu vào BandwidthHistory đồng thời in ngay ra console theo từng giây
         monitor.addListener(sample -> {
             history.add(sample);
-            String time = LocalDateTime.ofInstant(Instant.ofEpochMilli(sample.timestampMillis()),
-                    ZoneId.systemDefault()).format(FMT);
+            String time = formatTime(sample.timestampMillis());
             String usage = sample.usagePercent().isPresent()
                     ? String.format(Locale.ROOT, "%7.2f%%", sample.usagePercent().getAsDouble())
                     : "    n/a";
@@ -88,17 +77,17 @@ public final class AccuracyBenchmark {
                     sample.recvBytesPerSec(), sample.sentBytesPerSec(), usage);
         });
 
-        monitor.selectInterfaces(java.util.Set.of(chosen.id()));
+        monitor.selectInterfaces(Set.of(chosen.id()));
         monitor.start();
         Thread.sleep(seconds * 1000L);
         monitor.stop();
 
-        // Ghi CSV
+        // Xuất toàn bộ mẫu và thống kê ra file CSV
         List<BandwidthSample> allSamples = history.snapshot();
         BandwidthHistory.Stats stats = history.sessionStats();
         writeCsv(Path.of(csvFile), allSamples, stats, chosen);
 
-        // In thống kê
+        // In bảng thống kê tổng hợp cuối phiên ra console
         System.out.println("------------------------------------------------------------");
         System.out.println("== Thong ke phien ==");
         System.out.printf("So mau:          %d%n", stats.sampleCount());
@@ -115,8 +104,40 @@ public final class AccuracyBenchmark {
         System.out.println("Hay ghi so lieu Task Manager vao bang doi chieu trong docs/GHI_CHU_OSHI_TUAN_1.md");
     }
 
+    /**
+     * Chọn card mạng tốt nhất từ danh sách theo thứ tự ưu tiên:
+     * khớp bộ lọc tên và là card vật lý đang bật -> khớp bộ lọc tên -> card vật lý có tốc độ > 0 -> card đầu tiên.
+     */
+    private static BandwidthMonitor.InterfaceInfo selectCard(
+            List<BandwidthMonitor.InterfaceInfo> cards, String cardFilter) {
+        BandwidthMonitor.InterfaceInfo chosen = null;
+        BandwidthMonitor.InterfaceInfo fallbackMatch = null;
+        for (var card : cards) {
+            boolean isPhysical = isPhysicalActiveAdapter(card);
+            if (cardFilter != null) {
+                if (!card.displayName().contains(cardFilter)) {
+                    continue;
+                }
+                if (isPhysical) {
+                    return card;
+                }
+                if (fallbackMatch == null) {
+                    fallbackMatch = card;
+                }
+            } else if (chosen == null && card.speedBitsPerSec() > 0 && isPhysical) {
+                chosen = card;
+            }
+        }
+        if (chosen != null) return chosen;
+        if (fallbackMatch != null) return fallbackMatch;
+        return cards.isEmpty() ? null : cards.get(0);
+    }
+
+    /**
+     * Ghi danh sách mẫu đo và phần tóm tắt thống kê phiên ra file CSV mã hóa UTF-8.
+     */
     private static void writeCsv(Path path, List<BandwidthSample> samples,
-                                  BandwidthHistory.Stats stats, BandwidthMonitor.InterfaceInfo card)
+                                 BandwidthHistory.Stats stats, BandwidthMonitor.InterfaceInfo card)
             throws IOException {
         try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(path, StandardCharsets.UTF_8))) {
             w.println("# AccuracyBenchmark — Card: " + card.displayName()
@@ -124,10 +145,8 @@ public final class AccuracyBenchmark {
             w.println("timestamp_ms,time,interface,recv_bytes_per_sec,sent_bytes_per_sec,"
                     + "total_recv,total_sent,usage_percent");
             for (BandwidthSample s : samples) {
-                String time = LocalDateTime.ofInstant(Instant.ofEpochMilli(s.timestampMillis()),
-                        ZoneId.systemDefault()).format(FMT);
                 w.printf(Locale.ROOT, "%d,%s,%s,%.2f,%.2f,%d,%d,%s%n",
-                        s.timestampMillis(), time, s.interfaceId(),
+                        s.timestampMillis(), formatTime(s.timestampMillis()), s.interfaceId(),
                         s.recvBytesPerSec(), s.sentBytesPerSec(),
                         s.totalBytesRecv(), s.totalBytesSent(),
                         s.usagePercent().isPresent()
@@ -145,6 +164,10 @@ public final class AccuracyBenchmark {
         }
     }
 
+    /**
+     * Kiểm tra một card có phải card mạng vật lý đang bật hay không
+     * (loại trừ card ảo, filter, miniport, QoS và loopback).
+     */
     private static boolean isPhysicalActiveAdapter(BandwidthMonitor.InterfaceInfo card) {
         String lower = card.displayName().toLowerCase(Locale.ROOT);
         if (lower.contains("virtual") || lower.contains("filter")
@@ -159,6 +182,13 @@ public final class AccuracyBenchmark {
         }
     }
 
+    /** Định dạng mốc thời gian epoch millis sang chuỗi {@code HH:mm:ss.SSS} theo múi giờ hệ thống. */
+    private static String formatTime(long timestampMillis) {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(timestampMillis), ZoneId.systemDefault())
+                .format(FMT);
+    }
+
+    /** Định dạng dung lượng byte sang đơn vị dễ đọc (B, KB, MB, GB). */
     private static String formatBytes(long bytes) {
         if (bytes >= 1_000_000_000) return String.format(Locale.ROOT, "%.2f GB", bytes / 1e9);
         if (bytes >= 1_000_000) return String.format(Locale.ROOT, "%.2f MB", bytes / 1e6);
@@ -166,6 +196,7 @@ public final class AccuracyBenchmark {
         return bytes + " B";
     }
 
+    /** Định dạng tốc độ bit/giây sang đơn vị dễ đọc (bps, Mbps, Gbps). */
     private static String formatSpeed(long bitsPerSec) {
         if (bitsPerSec >= 1_000_000_000) return String.format(Locale.ROOT, "%.0f Gbps", bitsPerSec / 1e9);
         if (bitsPerSec >= 1_000_000) return String.format(Locale.ROOT, "%.0f Mbps", bitsPerSec / 1e6);

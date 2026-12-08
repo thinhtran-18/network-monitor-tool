@@ -5,7 +5,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import javax.swing.JPanel;
 
-/** Rounded dark panel used by the screen mockups. */
+/** Thẻ nền tối bo góc dùng chung cho các màn hình NetMonitor. */
 class SurfacePanel extends JPanel {
     SurfacePanel(int x, int y, int width, int height) {
         setLayout(null);

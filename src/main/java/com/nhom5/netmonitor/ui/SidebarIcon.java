@@ -8,7 +8,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import javax.swing.Icon;
 
-/** Vector icon used by the navigation buttons. */
+/** Biểu tượng vector vẽ bằng Java2D cho các nút điều hướng ở thanh bên. */
 final class SidebarIcon implements Icon {
     enum Kind { DASHBOARD, CONNECTIONS, STATISTICS, SOCKET }
 

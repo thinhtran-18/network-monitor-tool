@@ -1,14 +1,20 @@
 package com.nhom5.netmonitor.network;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** Console server sharing SocketService with the UI; terminate using Ctrl+C. */
+/**
+ * Công cụ server dòng lệnh (console) dùng chung {@link SocketService} với giao diện người dùng;
+ * dừng chương trình bằng {@code Ctrl+C}.
+ */
 public final class Server {
     private Server() { }
 
+    /** Khởi chạy nhanh server dòng lệnh với cấu hình mặc định (cổng 5000, không ghi CSV). */
     public static void startServer() {
         try {
             main(new String[0]);
@@ -19,12 +25,17 @@ public final class Server {
         }
     }
 
-    /** Arguments: port [newCsvPath]. */
+    /**
+     * Điểm vào dòng lệnh cho server.
+     *
+     * <p>Tham số tùy chọn theo thứ tự: {@code [port] [newCsvPath]}.
+     */
     public static void main(String[] args) throws Exception {
         if (args.length > 2) throw new IllegalArgumentException("Server [port] [newCsvPath]");
         int port = args.length > 0 ? Integer.parseInt(args[0]) : 5000;
         var ready = new CompletableFuture<Void>();
         var stopped = new CountDownLatch(1);
+        var csvFailure = new AtomicReference<IOException>();
         try (SocketCsvLog csv = args.length > 1 ? new SocketCsvLog(Path.of(args[1])) : null;
              SocketService service = new SocketService(status -> {
                  System.out.println(status);
@@ -35,8 +46,10 @@ public final class Server {
                  }
              }, event -> {
                  System.out.println(event.type() + " · " + event.message());
-                 Agent.append(csv, event);
+                 // Dùng chung appendSafe để lỗi ghi CSV không văng ngoại lệ làm gián đoạn SocketService.
+                 Agent.appendSafe(csv, event, csvFailure);
              })) {
+            // Đăng ký shutdown hook để đóng SocketService và mở khóa main() gọn gàng khi nhấn Ctrl+C.
             Thread shutdown = new Thread(() -> {
                 service.close();
                 stopped.countDown();
@@ -50,9 +63,14 @@ public final class Server {
                 try {
                     Runtime.getRuntime().removeShutdownHook(shutdown);
                 } catch (IllegalStateException shuttingDown) {
-                    // JVM is already executing the hook.
+                    // JVM đang thực thi shutdown hook nên không cần gỡ nữa.
                 }
             }
+        }
+        if (csvFailure.get() != null) {
+            IOException failure = csvFailure.get();
+            System.err.println("Không ghi được nhật ký CSV: " + failure.getMessage());
+            throw new IOException("Không ghi được nhật ký CSV", failure);
         }
     }
 }

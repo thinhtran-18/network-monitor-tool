@@ -27,7 +27,7 @@ import javax.swing.JOptionPane;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
-/** Original Socket Test controls backed by the session TCP service. */
+/** Màn hình Socket Test điều khiển TCP Server/Client, đo truyền khối + RTT và ghi/xuất nhật ký CSV. */
 public final class SocketTestFrame extends MonitorFrame {
     private final JLabel statusText = UiTheme.label("Chưa kết nối", 20, 46, 220, 30, 19, UiTheme.MUTED, true);
     private final JLabel sidebarStatus = UiTheme.label("●  Chưa kết nối", 20, 362, 320, 28, 11, UiTheme.MUTED, false);
@@ -73,17 +73,19 @@ public final class SocketTestFrame extends MonitorFrame {
         server.setToolTipText("Khởi động TCP Server và chờ nhiều Client kết nối");
         client.setToolTipText("Kết nối tới IP và Port của Server đang chạy");
         for (JRadioButton radio : new JRadioButton[]{server, client}) {
-            radio.setBounds(radio == server ? 0 : 160, 0, 160, 36); radio.setHorizontalAlignment(JLabel.CENTER);
-            radio.setForeground(radio.isSelected() ? Color.WHITE : UiTheme.MUTED); radio.setBackground(radio.isSelected() ? UiTheme.BLUE : UiTheme.INPUT);
-            radio.setFont(new Font("Segoe UI", Font.PLAIN, 13)); UiTheme.styleButton(radio, UiTheme.INPUT, Color.WHITE); radio.setForeground(radio.isSelected() ? Color.WHITE : UiTheme.MUTED); mode.add(radio);
+            radio.setBounds(radio == server ? 0 : 160, 0, 160, 36);
+            radio.setHorizontalAlignment(JLabel.CENTER);
+            radio.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+            UiTheme.styleButton(radio, UiTheme.INPUT, Color.WHITE);
+            mode.add(radio);
         }
         ButtonGroup group = new ButtonGroup(); group.add(server); group.add(client);
         config.add(mode);
         config.add(UiTheme.label("Địa chỉ IP", 20, 126, 200, 22, 12, UiTheme.MUTED, false));
-        JTextField ip = field("127.0.0.1"); ip.setBounds(20, 153, 320, 36); config.add(ip);
+        JTextField ip = UiTheme.textField("127.0.0.1"); ip.setBounds(20, 153, 320, 36); config.add(ip);
         ip.setToolTipText("IP máy chạy Server; dùng 127.0.0.1 khi thử trên cùng máy");
         config.add(UiTheme.label("Port", 20, 194, 200, 22, 12, UiTheme.MUTED, false));
-        JTextField port = field("5000"); port.setBounds(20, 221, 320, 36); config.add(port);
+        JTextField port = UiTheme.textField("5000"); port.setBounds(20, 221, 320, 36); config.add(port);
         port.setToolTipText("Client và Server phải sử dụng cùng cổng TCP (1–65535)");
         JButton connect = actionButton("Connect", 20, 285, 150, 36, UiTheme.BLUE, Color.WHITE);
         JButton disconnect = actionButton("Disconnect", 186, 285, 154, 36, UiTheme.CARD, new Color(151, 66, 76));
@@ -296,6 +298,7 @@ public final class SocketTestFrame extends MonitorFrame {
         return state;
     }
 
+    /** Cập nhật trạng thái kết nối TCP trên thẻ tóm tắt, thanh bên và thanh tiêu đề. */
     void showSocketStatus(String status) {
         if (status.startsWith("Đang kết nối") || status.startsWith("Đang khởi động")
                 || status.startsWith("Đã ngắt") || status.startsWith("Lỗi") || status.startsWith("Mất")) {
@@ -320,6 +323,7 @@ public final class SocketTestFrame extends MonitorFrame {
         showStatus("TCP · " + shortStatus, statusTimestamp);
     }
 
+    /** Thêm một sự kiện vào bảng nhật ký (giữ tối đa 500 dòng) và cập nhật thống kê tốc độ / RTT. */
     void appendEvent(SocketService.Event event) {
         if (event.type().startsWith("Lỗi")) showMeasurementBusy(false);
         if (model.getRowCount() >= 500) model.removeRow(0);
@@ -369,13 +373,6 @@ public final class SocketTestFrame extends MonitorFrame {
         latencyValue.setText("--");
         latencyValue.setForeground(UiTheme.MUTED);
         latencyFooter.setText("Cao nhất -- ms");
-    }
-
-    private static JTextField field(String text) {
-        JTextField field = new JTextField(text); field.setBackground(UiTheme.INPUT); field.setForeground(UiTheme.WHITE);
-        field.setCaretColor(UiTheme.WHITE); field.setFont(new Font("Consolas", Font.PLAIN, 13));
-        field.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(UiTheme.EDGE), BorderFactory.createEmptyBorder(0, 12, 0, 8)));
-        return field;
     }
 
     private static JButton actionButton(String text, int x, int y, int w, int h, Color bg, Color fg) {
