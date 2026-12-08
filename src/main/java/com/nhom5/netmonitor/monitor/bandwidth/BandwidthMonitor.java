@@ -7,11 +7,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 import oshi.SystemInfo;
 import oshi.hardware.HardwareAbstractionLayer;
 import oshi.hardware.NetworkIF;
+import oshi.hardware.NetworkIF.IfOperStatus;
 
 /**
  * Lấy mẫu byte gửi/nhận của các card mạng được chọn mỗi chu kỳ trên một thread nền,
@@ -103,10 +105,11 @@ public final class BandwidthMonitor {
         Thread self = Thread.currentThread();
         // Mỗi lần chạy có mốc riêng, nên không tính cả thời gian monitor đã dừng.
         Map<String, Baseline> baselines = new HashMap<>();
+        Set<String> unavailable = new HashSet<>();
         try {
             while (!self.isInterrupted()) {
                 try {
-                    sampleOnce(baselines);
+                    sampleOnce(baselines, unavailable);
                     Thread.sleep(intervalMillis);
                 } catch (InterruptedException e) {
                     return;
@@ -128,44 +131,73 @@ public final class BandwidthMonitor {
         }
     }
 
-    private void sampleOnce(Map<String, Baseline> baselines) {
+    private void sampleOnce(Map<String, Baseline> baselines, Set<String> unavailable) {
         List<NetworkIF> all = hal.getNetworkIFs();
         Set<String> present = new java.util.HashSet<>();
+        Set<String> selectedNow = Set.copyOf(selected);
         for (NetworkIF nif : all) {
             String id = nif.getName();
             present.add(id);
-            if (!selected.contains(id)) {
+            if (!selectedNow.contains(id)) {
                 baselines.remove(id);
+                unavailable.remove(id);
                 continue;
             }
-            if (!nif.updateAttributes()) {
-                baselines.remove(id); // không đọc được -> lấy lại mốc
-                continue;
+            try {
+                IfOperStatus operStatus = nif.getIfOperStatus();
+                if (operStatus == IfOperStatus.DOWN || operStatus == IfOperStatus.NOT_PRESENT
+                        || operStatus == IfOperStatus.LOWER_LAYER_DOWN) {
+                    baselines.remove(id);
+                    if (unavailable.add(id)) notifyUnavailable(id);
+                    continue;
+                }
+                if (!nif.updateAttributes()) {
+                    baselines.remove(id); // Lần đọc sau phải lấy mốc mới.
+                    if (unavailable.add(id)) notifyError(id, new IllegalStateException("Không đọc được card mạng"));
+                    continue;
+                }
+                if (unavailable.remove(id)) notifyAvailable(id);
+                long recv = nif.getBytesRecv();
+                long sent = nif.getBytesSent();
+                long now = System.nanoTime();
+                Baseline prev = baselines.put(id, new Baseline(recv, sent, now));
+                if (prev == null) continue; // Mẫu đầu sau khi chọn/phục hồi chỉ tạo mốc.
+                long elapsedMillis = (now - prev.nanoTime()) / 1_000_000L;
+                double recvRate = BandwidthCalculator.bytesPerSecond(prev.recv(), recv, elapsedMillis);
+                double sentRate = BandwidthCalculator.bytesPerSecond(prev.sent(), sent, elapsedMillis);
+                if (recvRate < 0 || sentRate < 0) continue;
+                long speed = nif.getSpeed();
+                BandwidthSample sample = new BandwidthSample(id, nif.getDisplayName(), System.currentTimeMillis(),
+                        recv, sent, recvRate, sentRate, speed,
+                        BandwidthCalculator.usagePercent(recvRate, sentRate, speed),
+                        new BandwidthSample.AdapterStats(String.join(", ", nif.getIPv4addr()), nif.getMacaddr(),
+                                nif.getPacketsSent(), nif.getPacketsRecv(), nif.getOutErrors(), nif.getInErrors()));
+                for (BandwidthListener l : listeners) l.onBandwidthSample(sample);
+            } catch (RuntimeException failure) {
+                baselines.remove(id);
+                if (unavailable.add(id)) notifyError(id, failure);
             }
-            long recv = nif.getBytesRecv();
-            long sent = nif.getBytesSent();
-            long now = System.nanoTime();
-            Baseline prev = baselines.put(id, new Baseline(recv, sent, now));
-            if (prev == null) {
-                continue; // mẫu đầu: chỉ lấy mốc
-            }
-            long elapsedMillis = (now - prev.nanoTime()) / 1_000_000L;
-            double recvRate = BandwidthCalculator.bytesPerSecond(prev.recv(), recv, elapsedMillis);
-            double sentRate = BandwidthCalculator.bytesPerSecond(prev.sent(), sent, elapsedMillis);
-            if (recvRate < 0 || sentRate < 0) {
-                continue; // counter giảm / thời gian không tăng: bỏ mẫu, mốc mới đã lưu
-            }
-            long speed = nif.getSpeed();
-            BandwidthSample sample = new BandwidthSample(id, nif.getDisplayName(), System.currentTimeMillis(),
-                    recv, sent, recvRate, sentRate, speed,
-                    BandwidthCalculator.usagePercent(recvRate, sentRate, speed),
-                    new BandwidthSample.AdapterStats(String.join(", ", nif.getIPv4addr()), nif.getMacaddr(),
-                            nif.getPacketsSent(), nif.getPacketsRecv(), nif.getOutErrors(), nif.getInErrors()));
-            for (BandwidthListener l : listeners) {
-                l.onBandwidthSample(sample);
+        }
+        for (String id : selectedNow) {
+            if (!present.contains(id)) {
+                baselines.remove(id);
+                if (unavailable.add(id)) notifyUnavailable(id);
             }
         }
         baselines.keySet().retainAll(present); // card biến mất
+        unavailable.retainAll(selectedNow);
+    }
+
+    private void notifyError(String id, Throwable failure) {
+        for (BandwidthListener listener : listeners) listener.onBandwidthError(id, failure);
+    }
+
+    private void notifyAvailable(String id) {
+        for (BandwidthListener listener : listeners) listener.onBandwidthAvailable(id);
+    }
+
+    private void notifyUnavailable(String id) {
+        for (BandwidthListener listener : listeners) listener.onBandwidthUnavailable(id);
     }
 }
 

@@ -1,6 +1,7 @@
 package com.nhom5.netmonitor.ui;
 
 import com.nhom5.netmonitor.core.BandwidthSample;
+import com.nhom5.netmonitor.core.BandwidthListener;
 import com.nhom5.netmonitor.core.ConnectionFilter;
 import com.nhom5.netmonitor.core.ConnectionInfo;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthHistory;
@@ -16,8 +17,11 @@ import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -59,6 +63,8 @@ final class MonitorSession {
     private final MultiCardTracker bandwidthTracker = new MultiCardTracker(900);
     private String selectedCard;
     private String bandwidthStatus = "Đang tìm card mạng";
+    private final Set<String> monitoredCards = new LinkedHashSet<>();
+    private final Map<String, String> cardStatuses = new HashMap<>();
 
     private List<InterfaceInfo> availableCards = List.of();
     private InterfaceInfo defaultCard;
@@ -115,19 +121,47 @@ final class MonitorSession {
         }
         try {
             bandwidth = new BandwidthMonitor();
-            bandwidth.addListener(sample -> onEdt(() -> accept(sample)));
+            bandwidth.addListener(new BandwidthListener() {
+                @Override public void onBandwidthSample(BandwidthSample sample) {
+                    onEdt(() -> accept(sample));
+                }
+
+                @Override public void onBandwidthError(String interfaceId, Throwable error) {
+                    onEdt(() -> {
+                        String status = interfaceId == null ? "Lỗi đọc card mạng"
+                                : "Lỗi đọc card mạng: " + shortCardName(interfaceId);
+                        if (interfaceId == null) bandwidthStatus = status;
+                        else cardStatuses.put(interfaceId, status);
+                        if (interfaceId == null || Objects.equals(interfaceId, selectedCard)) refresh();
+                    });
+                }
+
+                @Override public void onBandwidthAvailable(String interfaceId) {
+                    onEdt(() -> {
+                        cardStatuses.put(interfaceId, "Đang lấy mẫu");
+                        if (Objects.equals(interfaceId, selectedCard)) refresh();
+                    });
+                }
+
+                @Override public void onBandwidthUnavailable(String interfaceId) {
+                    onEdt(() -> {
+                        cardStatuses.put(interfaceId, "Card mạng không khả dụng");
+                        if (Objects.equals(interfaceId, selectedCard)) refresh();
+                    });
+                }
+            });
             List<InterfaceInfo> cards = bandwidth.listInterfaces();
             InterfaceInfo preferred = cards.stream()
                     .filter(card -> card.speedBitsPerSec() > 0)
                     .filter(MonitorSession::isActiveAdapter)
                     .findFirst().orElse(cards.isEmpty() ? null : cards.get(0));
             onEdt(() -> {
-                DashboardFrame dashboard = (DashboardFrame) pages[0];
-                if (dashboard != null) dashboard.setCards(cards, preferred);
                 availableCards = cards;
                 defaultCard = preferred;
                 if (preferred == null) bandwidthStatus = "Không có card mạng";
-                else if (selectedCard == null) select(preferred);
+                else if (monitoredCards.isEmpty()) setMonitoredCards(Set.of(preferred.id()));
+                if (preferred != null && selectedCard == null) select(preferred);
+                syncCardSelectors();
                 refresh();
             });
             bandwidth.start();
@@ -151,24 +185,83 @@ final class MonitorSession {
     }
 
     void loadCards(DashboardFrame dashboard) {
-        dashboard.setCards(availableCards, availableCards.stream()
-                .filter(card -> Objects.equals(selectedCard, card.id())).findFirst().orElse(defaultCard));
+        dashboard.setCards(availableCards, monitoredCards, selectedInfo());
+    }
+
+    void loadCards(StatisticsFrame statistics) {
+        statistics.setCards(availableCards, monitoredCards, selectedInfo());
+    }
+
+    List<InterfaceInfo> availableCards() { return availableCards; }
+
+    boolean isMonitored(String id) { return monitoredCards.contains(id); }
+
+    void setMonitoredCards(Set<String> requestedIds) {
+        LinkedHashSet<String> next = new LinkedHashSet<>();
+        for (InterfaceInfo card : availableCards) {
+            if (requestedIds.contains(card.id())) next.add(card.id());
+        }
+        monitoredCards.clear();
+        monitoredCards.addAll(next);
+        cardStatuses.keySet().retainAll(monitoredCards);
+        for (String id : monitoredCards) cardStatuses.putIfAbsent(id, "Đang lấy mẫu");
+
+        if (monitoredCards.isEmpty()) selectedCard = null;
+        else if (selectedCard == null || !monitoredCards.contains(selectedCard)) {
+            selectedCard = monitoredCards.iterator().next();
+        }
+        Set<String> selection = Set.copyOf(monitoredCards);
+        if (bandwidth != null) worker.execute(() -> bandwidth.selectInterfaces(selection));
+        syncCardSelectors();
+        refresh();
     }
 
     void select(InterfaceInfo card) {
-        if (card == null || Objects.equals(selectedCard, card.id())) return;
+        if (card == null || !monitoredCards.contains(card.id()) || Objects.equals(selectedCard, card.id())) return;
         selectedCard = card.id();
         BandwidthHistory cardHistory = bandwidthTracker.getHistory(selectedCard);
-        bandwidthStatus = (cardHistory == null || cardHistory.latest() == null) ? "Đang lấy mẫu" : "Đang giám sát";
-        worker.execute(() -> bandwidth.selectInterfaces(Set.of(card.id())));
+        cardStatuses.putIfAbsent(selectedCard,
+                cardHistory == null || cardHistory.latest() == null ? "Đang lấy mẫu" : "Đang giám sát");
+        syncCardSelectors();
         refresh();
     }
 
     private void accept(BandwidthSample sample) {
-        if (!Objects.equals(sample.interfaceId(), selectedCard)) return;
+        if (!monitoredCards.contains(sample.interfaceId())) return;
         bandwidthTracker.accept(sample);
-        socket.send(sample);
-        if (current instanceof DashboardFrame || current instanceof StatisticsFrame) refresh();
+        bandwidthStatus = "Đang giám sát";
+        cardStatuses.put(sample.interfaceId(), "Đang giám sát");
+        if (Objects.equals(sample.interfaceId(), selectedCard)) {
+            socket.send(sample);
+            if (current instanceof DashboardFrame || current instanceof StatisticsFrame) refresh();
+        }
+    }
+
+    private InterfaceInfo selectedInfo() {
+        return availableCards.stream().filter(card -> Objects.equals(selectedCard, card.id()))
+                .findFirst().orElse(null);
+    }
+
+    private void syncCardSelectors() {
+        InterfaceInfo selected = selectedInfo();
+        DashboardFrame dashboard = (DashboardFrame) pages[0];
+        if (dashboard != null) dashboard.setCards(availableCards, monitoredCards, selected);
+        StatisticsFrame statistics = (StatisticsFrame) pages[2];
+        if (statistics != null) statistics.setCards(availableCards, monitoredCards, selected);
+    }
+
+    private String currentBandwidthStatus() {
+        if (selectedCard == null) return availableCards.isEmpty() ? bandwidthStatus : "Chưa chọn card";
+        if (bandwidthStatus.startsWith("Lỗi đọc")) return bandwidthStatus;
+        BandwidthHistory history = bandwidthTracker.getHistory(selectedCard);
+        String status = cardStatuses.get(selectedCard);
+        if (status != null) return status;
+        return history == null || history.latest() == null ? "Đang lấy mẫu" : "Đang giám sát";
+    }
+
+    private String shortCardName(String id) {
+        return availableCards.stream().filter(card -> card.id().equals(id))
+                .map(InterfaceInfo::displayName).findFirst().orElse(id);
     }
 
     private SocketTestFrame socketPage() { return (SocketTestFrame) pages[3]; }
@@ -184,16 +277,17 @@ final class MonitorSession {
         double avgUp = stats == null ? 0 : stats.avgSentBytesPerSec();
         double downMax = stats == null ? 0 : stats.maxRecvBytesPerSec();
         double upMax = stats == null ? 0 : stats.maxSentBytesPerSec();
+        String status = currentBandwidthStatus();
 
         if (current instanceof DashboardFrame dashboard) {
-            dashboard.showSample(latest, received, sent, downMax, upMax, bandwidthStatus);
+            dashboard.showSample(latest, received, sent, downMax, upMax, status);
             dashboard.showHistory(window);
         } else if (current instanceof ConnectionsFrame table) {
             table.setConnections(rows);
             table.showStatus(connectionError ? "Lỗi đọc kết nối" : connectionsAt == 0 ? "Đang quét" : "Đang giám sát", connectionsAt);
         } else if (current instanceof StatisticsFrame statistics) {
             statistics.showData(window, rows, received, sent, avgDown, avgUp, downMax, upMax);
-            statistics.showStatus(latest == null ? bandwidthStatus : "Đang giám sát",
+            statistics.showStatus(status,
                     latest == null ? 0 : latest.timestampMillis());
         } else if (current instanceof SocketTestFrame socketPage) {
             socketPage.refreshHeaderStatus();

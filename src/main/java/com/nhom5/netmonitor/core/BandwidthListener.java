@@ -10,5 +10,13 @@ public interface BandwidthListener {
     /** Có lỗi khi lấy mẫu (mặc định bỏ qua). */
     default void onBandwidthError(String interfaceId, Throwable error) {
     }
+
+    /** Card vừa đọc được trở lại sau trạng thái lỗi hoặc mất kết nối. */
+    default void onBandwidthAvailable(String interfaceId) {
+    }
+
+    /** Card được chọn không còn xuất hiện trong hệ thống. */
+    default void onBandwidthUnavailable(String interfaceId) {
+    }
 }
 

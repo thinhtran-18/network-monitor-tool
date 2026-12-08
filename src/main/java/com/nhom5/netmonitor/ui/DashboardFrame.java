@@ -6,11 +6,21 @@ import java.awt.Color;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.GridLayout;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
 
 import static com.nhom5.netmonitor.ui.UiTheme.*;
 
@@ -41,15 +51,50 @@ public final class DashboardFrame extends MonitorFrame {
         network.cards.addActionListener(e -> {
             if (!loadingCards) session.select((InterfaceInfo) network.cards.getSelectedItem());
         });
+        network.monitorButton.addActionListener(e -> chooseMonitoredCards());
         session.loadCards(this);
     }
 
-    void setCards(List<InterfaceInfo> cards, InterfaceInfo selected) {
+    void setCards(List<InterfaceInfo> cards, Set<String> monitored, InterfaceInfo selected) {
         loadingCards = true;
-        network.cards.setModel(new javax.swing.DefaultComboBoxModel<>(cards.toArray(InterfaceInfo[]::new)));
+        InterfaceInfo[] detailCards = cards.stream().filter(card -> monitored.contains(card.id()))
+                .toArray(InterfaceInfo[]::new);
+        network.cards.setModel(new javax.swing.DefaultComboBoxModel<>(detailCards));
         network.cards.setSelectedItem(selected);
+        network.cards.setEnabled(detailCards.length > 0);
+        network.cards.setToolTipText(detailCards.length == 0
+                ? "Chọn ít nhất một card để bắt đầu giám sát" : "Chọn card cần xem chi tiết");
+        network.monitorButton.setText("Chọn card giám sát (" + monitored.size() + ")");
         loadingCards = false;
     }
+
+    private void chooseMonitoredCards() {
+        if (sessionCards().isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Không tìm thấy card mạng để theo dõi.",
+                    "Chọn card mạng", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        Map<String, JCheckBox> choices = new LinkedHashMap<>();
+        JPanel list = new JPanel(new GridLayout(0, 1, 4, 4));
+        list.setBorder(BorderFactory.createEmptyBorder(6, 8, 6, 8));
+        for (InterfaceInfo card : sessionCards()) {
+            JCheckBox choice = new JCheckBox(card.toString(), session.isMonitored(card.id()));
+            choice.setOpaque(false);
+            choices.put(card.id(), choice);
+            list.add(choice);
+        }
+        JScrollPane scroll = new JScrollPane(list);
+        scroll.setPreferredSize(new java.awt.Dimension(430, Math.min(300, 44 * choices.size() + 20)));
+        int result = JOptionPane.showConfirmDialog(this, scroll, "Chọn các card cần giám sát",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (result == JOptionPane.OK_OPTION) {
+            Set<String> selected = new LinkedHashSet<>();
+            choices.forEach((id, choice) -> { if (choice.isSelected()) selected.add(id); });
+            session.setMonitoredCards(selected);
+        }
+    }
+
+    private List<InterfaceInfo> sessionCards() { return session.availableCards(); }
 
     void showSample(BandwidthSample sample, long received, long sent, double maxDown, double maxUp, String status) {
         down.update(sample == null ? null : sample.recvBytesPerSec(), maxDown);
@@ -58,7 +103,7 @@ public final class DashboardFrame extends MonitorFrame {
         totals.sent.setText(sample == null ? "--" : TrafficChart.volume(sent));
         usage.update(sample);
         network.update(sample, status);
-        showStatus(sample == null ? status : "Đang giám sát", sample == null ? 0 : sample.timestampMillis());
+        showStatus(status, sample == null ? 0 : sample.timestampMillis());
     }
 
     void showHistory(List<BandwidthSample> history) { chart.showSamples(history, 60_000, true); }
@@ -137,19 +182,23 @@ public final class DashboardFrame extends MonitorFrame {
 
     private static final class NetworkCard extends Card {
         private final JComboBox<InterfaceInfo> cards = new JComboBox<>();
+        private final JButton monitorButton = new JButton();
         private final JLabel[] values = new JLabel[7];
 
         NetworkCard() {
             super(1032, 224, 384, 652);
-            add(label("Card mạng đang theo dõi", 20, 20, 340, 28, 17, WHITE, true));
+            add(label("Card xem chi tiết", 20, 20, 340, 28, 17, WHITE, true));
             cards.setBounds(20, 60, 344, 40);
             cards.setBackground(INPUT);
             cards.setForeground(WHITE);
             add(cards);
+            monitorButton.setBounds(20, 106, 344, 32);
+            styleButton(monitorButton, INPUT, WHITE);
+            add(monitorButton);
             String[] captions = {"Trạng thái", "Địa chỉ IPv4", "Địa chỉ MAC", "Tốc độ liên kết",
                 "Gói tin đã gửi", "Gói tin đã nhận", "Lỗi gửi / nhận"};
             for (int i = 0; i < captions.length; i++) {
-                int y = 118 + i * 40;
+                int y = 150 + i * 40;
                 add(label(captions[i], 20, y, 140, 36, 13, MUTED, false));
                 values[i] = label("--", 160, y, 204, 36, 13, i == 0 ? GREEN : WHITE, true);
                 add(values[i]);
@@ -158,7 +207,7 @@ public final class DashboardFrame extends MonitorFrame {
 
         void update(BandwidthSample sample, String status) {
             var stats = sample == null ? null : sample.adapterStats();
-            values[0].setText(sample == null ? status : "●  Đang nhận mẫu");
+            values[0].setText("Đang giám sát".equals(status) ? "●  Đang giám sát" : status);
             values[1].setText(stats == null || stats.ipv4().isBlank() ? "--" : stats.ipv4());
             values[1].setToolTipText(values[1].getText());
             values[2].setText(stats == null || stats.mac().isBlank() ? "--" : stats.mac());
@@ -172,7 +221,7 @@ public final class DashboardFrame extends MonitorFrame {
         @Override protected void paintComponent(Graphics g) {
             super.paintComponent(g);
             g.setColor(EDGE);
-            for (int y = 155; y < 430; y += 40) g.drawLine(20, y, getWidth() - 20, y);
+            for (int y = 187; y < 462; y += 40) g.drawLine(20, y, getWidth() - 20, y);
         }
     }
 
