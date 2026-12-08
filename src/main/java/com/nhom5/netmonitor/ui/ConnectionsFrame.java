@@ -21,17 +21,20 @@ import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableRowSorter;
 
-/** Connections page with a searchable JTable backed by OS snapshots. */
+/** Màn hình Connections hiển thị bảng kết nối mạng đang hoạt động kèm bộ lọc giao thức, trạng thái và tìm kiếm IP. */
 public final class ConnectionsFrame extends MonitorFrame {
     private static final String SEARCH_PLACEHOLDER = "Tìm theo địa chỉ IP...";
     private final JTable table;
     private final ConnectionTableModel tableModel;
     private final TableRowSorter<ConnectionTableModel> sorter;
-    private final JTextField search = new JTextField();
+    private final JTextField search = UiTheme.textField(SEARCH_PLACEHOLDER);
     private String protocolFilter = "All";
     private String stateFilter = "Tất cả trạng thái";
     private int totalConnectionCount;
+    private boolean connectionError;
+    private String connectionErrorMessage;
     private final JLabel countLabel = UiTheme.label("", 0, 0, 170, 34, 12, UiTheme.MUTED, false);
+    private JButton refreshButton;
 
     ConnectionsFrame(MonitorSession session) {
         super(session, "Connections", 1, 1440, 900);
@@ -56,12 +59,21 @@ public final class ConnectionsFrame extends MonitorFrame {
     }
 
     /**
-     * Replaces the table snapshot. This can be called by a monitor listener from
-     * a worker thread; all model and counter changes are moved onto Swing's EDT.
+     * Thay thế snapshot kết nối hiện tại. An toàn khi gọi từ luồng nền; toàn bộ cập nhật model và bộ đếm
+     * đều được chuyển về Swing EDT.
      */
     public void setConnections(List<ConnectionInfo> connections) {
-        List<ConnectionInfo> snapshot = List.copyOf(connections);
+        setConnections(connections, false, null);
+    }
+
+    /**
+     * Thay thế snapshot kết nối kèm trạng thái lỗi trên Swing EDT.
+     */
+    public void setConnections(List<ConnectionInfo> rows, boolean error, String errorMessage) {
+        List<ConnectionInfo> snapshot = rows == null ? List.of() : List.copyOf(rows);
         Runnable update = () -> {
+            connectionError = error;
+            connectionErrorMessage = errorMessage;
             totalConnectionCount = snapshot.size();
             tableModel.setRows(snapshot);
             applyFilters();
@@ -72,9 +84,7 @@ public final class ConnectionsFrame extends MonitorFrame {
 
     private void addToolbar() {
         SurfacePanel bar = new SurfacePanel(264, 88, 1152, 72);
-        search.setText(SEARCH_PLACEHOLDER);
         search.setBounds(18, 18, 320, 36);
-        styleField(search);
         search.setForeground(UiTheme.MUTED);
         search.addFocusListener(new FocusAdapter() {
             @Override public void focusGained(FocusEvent event) {
@@ -117,15 +127,33 @@ public final class ConnectionsFrame extends MonitorFrame {
         states.addActionListener(e -> { stateFilter = (String) states.getSelectedItem(); applyFilters(); });
         bar.add(states);
         countLabel.setBounds(830, 18, 168, 36); bar.add(countLabel);
-        JButton refresh = new JButton("↻  Làm mới");
-        refresh.setBounds(1012, 18, 122, 36);
-        refresh.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        UiTheme.styleButton(refresh, UiTheme.INPUT, UiTheme.WHITE);
-        refresh.addActionListener(e -> session.refreshConnections());
-        bar.add(refresh);
+        refreshButton = new JButton("↻  Làm mới");
+        refreshButton.setBounds(1012, 18, 122, 36);
+        refreshButton.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        UiTheme.styleButton(refreshButton, UiTheme.INPUT, UiTheme.WHITE);
+        refreshButton.addActionListener(e -> {
+            refreshButton.setEnabled(false);
+            refreshButton.setText("Đang quét...");
+            showStatus("Đang làm mới...", 0);
+            session.refreshConnections(this::finishManualRefresh);
+        });
+        bar.add(refreshButton);
         addPageComponent(bar);
     }
 
+    /** Khôi phục nút làm mới trên EDT sau khi luồng nền hoàn tất quét kết nối (kể cả khi gặp lỗi). */
+    void finishManualRefresh() {
+        Runnable restore = () -> {
+            if (refreshButton != null) {
+                refreshButton.setText("↻  Làm mới");
+                refreshButton.setEnabled(true);
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) restore.run();
+        else SwingUtilities.invokeLater(restore);
+    }
+
+    /** Áp dụng bộ lọc giao thức, trạng thái và chuỗi tìm kiếm vào {@link TableRowSorter}. */
     private void applyFilters() {
         if (sorter == null) return;
         String text = search.getText().trim();
@@ -142,7 +170,18 @@ public final class ConnectionsFrame extends MonitorFrame {
                 return matchesProtocol && matchesState && matchesText;
             }
         });
-        countLabel.setText("Hiển thị " + table.getRowCount() + " / " + totalConnectionCount + " kết nối");
+        if (connectionError) {
+            countLabel.setText("Lỗi đọc kết nối");
+            countLabel.setForeground(UiTheme.RED);
+            countLabel.setToolTipText(connectionErrorMessage != null && !connectionErrorMessage.isBlank()
+                    ? connectionErrorMessage : "Lỗi đọc kết nối");
+        } else {
+            countLabel.setForeground(UiTheme.MUTED);
+            countLabel.setToolTipText(null);
+            countLabel.setText(totalConnectionCount == 0
+                    ? "0 kết nối"
+                    : table.getRowCount() + " / " + totalConnectionCount + " kết nối");
+        }
     }
 
     private void styleTable() {
@@ -185,12 +224,6 @@ public final class ConnectionsFrame extends MonitorFrame {
         for (int i = 0; i < table.getColumnCount(); i++) table.getColumnModel().getColumn(i).setCellRenderer(renderer);
         int[] widths = {105, 220, 130, 220, 130, 210, 100};
         for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-    }
-
-    private static void styleField(JTextField field) {
-        field.setBackground(UiTheme.INPUT); field.setForeground(UiTheme.WHITE); field.setCaretColor(UiTheme.WHITE);
-        field.setFont(new Font("Consolas", Font.PLAIN, 13)); field.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(UiTheme.EDGE), BorderFactory.createEmptyBorder(0, 12, 0, 8)));
     }
 
     public static void main(String[] args) { MonitorSession.launch(1); }

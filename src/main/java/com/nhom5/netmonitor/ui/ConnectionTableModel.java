@@ -6,7 +6,7 @@ import java.util.Objects;
 import javax.swing.SwingUtilities;
 import javax.swing.table.AbstractTableModel;
 
-/** Table adapter for immutable connection snapshots shared by the monitor and UI. */
+/** TableModel bất biến làm cầu nối giữa dữ liệu kết nối hệ điều hành và bảng Swing. */
 public final class ConnectionTableModel extends AbstractTableModel {
     private static final String[] COLUMNS = {
         "PROTOCOL", "LOCAL IP", "LOCAL PORT", "REMOTE IP", "REMOTE PORT", "STATE", "PID"
@@ -23,8 +23,8 @@ public final class ConnectionTableModel extends AbstractTableModel {
     }
 
     /**
-     * Replaces the displayed snapshot. Safe to call from any thread; the table model
-     * change and its Swing event are always applied on the Event Dispatch Thread.
+     * Thay thế danh sách kết nối hiển thị. An toàn khi gọi từ bất kỳ luồng nào;
+     * việc gán dữ liệu và phát sự kiện bảng luôn chạy trên Event Dispatch Thread.
      */
     public void setRows(List<ConnectionInfo> newRows) {
         List<ConnectionInfo> snapshot = List.copyOf(Objects.requireNonNull(newRows, "newRows"));

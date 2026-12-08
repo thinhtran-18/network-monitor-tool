@@ -1,9 +1,20 @@
 package com.nhom5.netmonitor.monitor.bandwidth;
 
+import com.nhom5.netmonitor.core.BandwidthListener;
 import com.nhom5.netmonitor.core.BandwidthSample;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
+import oshi.hardware.NetworkIF;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -109,5 +120,168 @@ class BandwidthModuleTest {
 
         tracker.clearAll();
         assertEquals(0, tracker.cardCount());
+    }
+
+    @Test
+    void bandwidthMonitorValidatesConstructorArguments() {
+        assertThrows(NullPointerException.class, () -> new BandwidthMonitor(null, 100));
+        assertThrows(IllegalArgumentException.class, () -> new BandwidthMonitor(List::of, 99));
+    }
+
+    @Test
+    void bandwidthMonitorReportsReadAndMissingErrorsThenRecoversWithoutSpike() throws InterruptedException {
+        AtomicBoolean present = new AtomicBoolean(true);
+        AtomicBoolean updateOk = new AtomicBoolean(true);
+        AtomicLong bytesRecv = new AtomicLong(1_000_000L);
+        AtomicLong bytesSent = new AtomicLong(500_000L);
+
+        NetworkIF fakeIf = fakeNetworkIf("eth0", "Fake Ethernet", 1_000_000_000L,
+                updateOk, bytesRecv, bytesSent);
+
+        BandwidthMonitor monitor = new BandwidthMonitor(
+                () -> present.get() ? List.of(fakeIf) : List.of(),
+                100);
+        monitor.selectInterfaces(Set.of("eth0"));
+
+        List<BandwidthSample> samples = new ArrayList<>();
+        List<String> errorIds = new ArrayList<>();
+        List<Throwable> errors = new ArrayList<>();
+        monitor.addListener(new BandwidthListener() {
+            @Override
+            public void onBandwidthSample(BandwidthSample sample) {
+                samples.add(sample);
+            }
+
+            @Override
+            public void onBandwidthError(String interfaceId, Throwable error) {
+                errorIds.add(interfaceId);
+                errors.add(error);
+            }
+        });
+
+        Map<String, BandwidthMonitor.Baseline> baselines = new HashMap<>();
+
+        // Sample 1: establishes baseline
+        monitor.sampleOnceForTest(baselines);
+        assertTrue(samples.isEmpty());
+        assertTrue(errors.isEmpty());
+
+        // Sample 2: normal delta
+        Thread.sleep(20);
+        bytesRecv.addAndGet(2_000L);
+        bytesSent.addAndGet(1_000L);
+        monitor.sampleOnceForTest(baselines);
+        assertEquals(1, samples.size());
+        assertTrue(samples.get(0).recvBytesPerSec() > 0);
+        assertTrue(samples.get(0).sentBytesPerSec() > 0);
+
+        // Sample 3: updateAttributes() fails -> error emitted and baseline cleared
+        updateOk.set(false);
+        monitor.sampleOnceForTest(baselines);
+        assertEquals(1, errors.size());
+        assertEquals("eth0", errorIds.get(0));
+        assertTrue(errors.get(0).getMessage().contains("Không đọc được"));
+
+        // Sample 4: card disappears -> error emitted and baseline remains cleared
+        present.set(false);
+        monitor.sampleOnceForTest(baselines);
+        assertEquals(2, errors.size());
+        assertEquals("eth0", errorIds.get(1));
+        assertTrue(errors.get(1).getMessage().contains("ngắt") || errors.get(1).getMessage().contains("không tồn tại"));
+
+        // Sample 5: card returns with jumped counters -> establishes fresh baseline without emitting spike
+        present.set(true);
+        updateOk.set(true);
+        bytesRecv.set(50_000_000L);
+        bytesSent.set(20_000_000L);
+        monitor.sampleOnceForTest(baselines);
+        assertEquals(1, samples.size());
+
+        // Sample 6: next delta after recovery uses fresh baseline (no 49MB spike)
+        Thread.sleep(20);
+        bytesRecv.addAndGet(2_000L);
+        bytesSent.addAndGet(1_000L);
+        monitor.sampleOnceForTest(baselines);
+        assertEquals(2, samples.size());
+        BandwidthSample recovered = samples.get(1);
+        assertTrue(recovered.recvBytesPerSec() > 0 && recovered.recvBytesPerSec() < 5_000_000.0,
+                "Expected no abnormal spike after recovery, got " + recovered.recvBytesPerSec());
+        assertTrue(recovered.sentBytesPerSec() > 0 && recovered.sentBytesPerSec() < 5_000_000.0,
+                "Expected no abnormal spike after recovery, got " + recovered.sentBytesPerSec());
+    }
+
+    @Test
+    void bandwidthMonitorStartAndStopLifecycleWithShortInterval() throws InterruptedException {
+        AtomicBoolean present = new AtomicBoolean(true);
+        AtomicBoolean updateOk = new AtomicBoolean(true);
+        AtomicLong bytesRecv = new AtomicLong(10_000L);
+        AtomicLong bytesSent = new AtomicLong(5_000L);
+
+        NetworkIF fakeIf = fakeNetworkIf("eth0", "Fake Ethernet", 1_000_000_000L,
+                updateOk, bytesRecv, bytesSent);
+        BandwidthMonitor monitor = new BandwidthMonitor(
+                () -> {
+                    bytesRecv.addAndGet(1_000L);
+                    bytesSent.addAndGet(500L);
+                    return present.get() ? List.of(fakeIf) : List.of();
+                },
+                100);
+        monitor.selectInterfaces(Set.of("eth0"));
+
+        CountDownLatch sampleLatch = new CountDownLatch(1);
+        CountDownLatch errorLatch = new CountDownLatch(1);
+        monitor.addListener(new BandwidthListener() {
+            @Override
+            public void onBandwidthSample(BandwidthSample sample) {
+                sampleLatch.countDown();
+            }
+
+            @Override
+            public void onBandwidthError(String interfaceId, Throwable error) {
+                if ("eth0".equals(interfaceId)) {
+                    errorLatch.countDown();
+                }
+            }
+        });
+
+        monitor.start();
+        try {
+            assertTrue(sampleLatch.await(3, TimeUnit.SECONDS), "Expected bandwidth sample from background loop");
+            present.set(false);
+            assertTrue(errorLatch.await(3, TimeUnit.SECONDS), "Expected bandwidth error when card disappears");
+        } finally {
+            monitor.stop();
+        }
+    }
+
+    private static NetworkIF fakeNetworkIf(String name, String displayName, long speed,
+                                           AtomicBoolean updateOk, AtomicLong bytesRecv, AtomicLong bytesSent) {
+        return (NetworkIF) Proxy.newProxyInstance(
+                NetworkIF.class.getClassLoader(),
+                new Class<?>[]{NetworkIF.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getName" -> name;
+                    case "getDisplayName" -> displayName;
+                    case "getSpeed" -> speed;
+                    case "updateAttributes" -> updateOk.get();
+                    case "getBytesRecv" -> bytesRecv.get();
+                    case "getBytesSent" -> bytesSent.get();
+                    case "getIPv4addr" -> new String[]{"192.168.1.10"};
+                    case "getMacaddr" -> "00:11:22:33:44:55";
+                    case "getPacketsSent" -> 10L;
+                    case "getPacketsRecv" -> 20L;
+                    case "getOutErrors" -> 0L;
+                    case "getInErrors" -> 0L;
+                    default -> {
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class) yield false;
+                        if (rt == int.class) yield 0;
+                        if (rt == long.class) yield 0L;
+                        if (rt == double.class) yield 0.0;
+                        if (rt == String.class) yield "";
+                        if (rt == String[].class) yield new String[0];
+                        yield null;
+                    }
+                });
     }
 }

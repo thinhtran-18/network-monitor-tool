@@ -1,5 +1,6 @@
 package com.nhom5.netmonitor.ui;
 
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
@@ -9,8 +10,13 @@ import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
+import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseMotionAdapter;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.ArrayList;
@@ -18,16 +24,18 @@ import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JViewport;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
-import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 
-/** One persistent window for all pages, preventing operating-system window flicker. */
+/** Cửa sổ chính duy nhất chứa thanh điều hướng và toàn bộ các màn hình con để tránh nhấp nháy khi chuyển trang. */
 final class MonitorWindow extends javax.swing.JFrame {
     private static final int LOGICAL_WIDTH = 1200;
     private static final int LOGICAL_HEIGHT = 836;
@@ -37,6 +45,8 @@ final class MonitorWindow extends javax.swing.JFrame {
     private final PageDeck pageDeck = new PageDeck();
     private final Header header = new Header();
     private final Sidebar sidebar;
+    private boolean maximized = true;
+    private Rectangle normalBounds;
 
     MonitorWindow(MonitorSession session) {
         super("NetMonitor");
@@ -65,11 +75,36 @@ final class MonitorWindow extends javax.swing.JFrame {
         shell.add(body, BorderLayout.CENTER);
         setContentPane(shell);
 
-        Rectangle screen = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        int normalW = Math.min(1280, screen.width - 80);
+        int normalH = Math.min(780, screen.height - 80);
+        normalBounds = new Rectangle(
+                screen.x + (screen.width - normalW) / 2,
+                screen.y + (screen.height - normalH) / 2,
+                normalW,
+                normalH);
         setBounds(screen);
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) { session.close(); }
         });
+    }
+
+    /** Chuyển đổi qua lại giữa chế độ toàn màn hình làm việc và kích thước cửa sổ thông thường. */
+    void toggleMaximize() {
+        if (maximized) {
+            setBounds(normalBounds);
+            maximized = false;
+        } else {
+            // Lưu lại vị trí cửa sổ thường hiện tại để lần thu nhỏ kế tiếp giữ đúng vị trí người dùng kéo.
+            normalBounds = getBounds();
+            Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            setBounds(screen);
+            maximized = true;
+        }
+        header.updateMaximizeButton(maximized);
+        revalidate();
+        pageDeck.revalidate();
+        repaint();
     }
 
     void addPage(int index, MonitorFrame page) {
@@ -244,11 +279,14 @@ final class MonitorWindow extends javax.swing.JFrame {
         }
     }
 
+    /** Thanh tiêu đề phía trên hiển thị tên trang, trạng thái và các nút điều khiển cửa sổ. */
     private final class Header extends JPanel {
         private final JLabel title = new JLabel("Dashboard");
         private final JLabel status = new JLabel("●  Đang khởi tạo");
         private final JLabel clock = new JLabel("Cập nhật: --");
         private final JPanel badge = new JPanel(new FlowLayout(FlowLayout.CENTER, 8, 5));
+        private final JButton maximize;
+        private Point dragOffset;
 
         Header() {
             super(new BorderLayout());
@@ -269,7 +307,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             titles.add(subtitle);
             add(titles, BorderLayout.CENTER);
 
-            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 12, 14));
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 14));
             actions.setOpaque(false);
             badge.setOpaque(true);
             badge.setBackground(new Color(18, 54, 52));
@@ -282,23 +320,75 @@ final class MonitorWindow extends javax.swing.JFrame {
             clock.setFont(new Font("Consolas", Font.PLAIN, 12));
             actions.add(clock);
 
-            JButton close = new JButton("X");
-            close.setToolTipText("Thoát ứng dụng");
-            close.setFont(new Font("Segoe UI", Font.BOLD, 16));
-            close.setForeground(UiTheme.WHITE);
-            close.setBackground(UiTheme.SIDEBAR);
-            close.setOpaque(true);
-            close.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
-            close.setFocusPainted(false);
-            close.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
-            close.addChangeListener(event -> {
-                if (close.getModel().isPressed()) close.setBackground(UiTheme.RED);
-                else if (close.getModel().isRollover()) close.setBackground(new Color(70, 35, 48));
-                else close.setBackground(UiTheme.SIDEBAR);
-            });
+            JButton minimize = controlButton(WindowControlIcon.Kind.MINIMIZE, "Thu nhỏ cửa sổ",
+                    UiTheme.BUTTON_HOVER, UiTheme.BUTTON_PRESSED);
+            minimize.addActionListener(event -> setState(javax.swing.JFrame.ICONIFIED));
+            actions.add(minimize);
+
+            maximize = controlButton(WindowControlIcon.Kind.RESTORE, "Thu nhỏ kích thước",
+                    UiTheme.BUTTON_HOVER, UiTheme.BUTTON_PRESSED);
+            maximize.addActionListener(event -> toggleMaximize());
+            actions.add(maximize);
+
+            JButton close = controlButton(WindowControlIcon.Kind.CLOSE, "Thoát ứng dụng",
+                    new Color(70, 35, 48), UiTheme.RED);
             close.addActionListener(event -> session.close());
             actions.add(close);
             add(actions, BorderLayout.EAST);
+
+            // Hỗ trợ kéo cửa sổ khi không phóng to và nhấp đúp thanh tiêu đề để phóng to/thu nhỏ.
+            addMouseListener(new MouseAdapter() {
+                @Override public void mousePressed(MouseEvent event) {
+                    if (!maximized && SwingUtilities.isLeftMouseButton(event)) {
+                        dragOffset = event.getPoint();
+                    }
+                }
+
+                @Override public void mouseReleased(MouseEvent event) {
+                    dragOffset = null;
+                }
+
+                @Override public void mouseClicked(MouseEvent event) {
+                    if (SwingUtilities.isLeftMouseButton(event) && event.getClickCount() == 2) {
+                        toggleMaximize();
+                    }
+                }
+            });
+            addMouseMotionListener(new MouseMotionAdapter() {
+                @Override public void mouseDragged(MouseEvent event) {
+                    if (!maximized && dragOffset != null && SwingUtilities.isLeftMouseButton(event)) {
+                        Point screenPoint = event.getLocationOnScreen();
+                        setLocation(screenPoint.x - dragOffset.x, screenPoint.y - dragOffset.y);
+                    }
+                }
+            });
+        }
+
+        private JButton controlButton(WindowControlIcon.Kind kind, String tooltip, Color hoverBg, Color pressBg) {
+            JButton button = new JButton(new WindowControlIcon(kind, UiTheme.WHITE));
+            button.setToolTipText(tooltip);
+            button.setBackground(UiTheme.SIDEBAR);
+            button.setOpaque(true);
+            button.setContentAreaFilled(true);
+            button.setBorderPainted(false);
+            button.setFocusPainted(false);
+            button.setRolloverEnabled(true);
+            button.setPreferredSize(new Dimension(36, 32));
+            button.setHorizontalAlignment(SwingConstants.CENTER);
+            button.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+            button.addChangeListener(event -> {
+                if (button.getModel().isPressed() && button.getModel().isArmed()) button.setBackground(pressBg);
+                else if (button.getModel().isRollover()) button.setBackground(hoverBg);
+                else button.setBackground(UiTheme.SIDEBAR);
+            });
+            return button;
+        }
+
+        void updateMaximizeButton(boolean isMaximized) {
+            maximize.setIcon(new WindowControlIcon(
+                    isMaximized ? WindowControlIcon.Kind.RESTORE : WindowControlIcon.Kind.MAXIMIZE,
+                    UiTheme.WHITE));
+            maximize.setToolTipText(isMaximized ? "Thu nhỏ kích thước" : "Phóng to cửa sổ");
         }
 
         void setPage(String pageTitle) { title.setText(pageTitle); }
@@ -314,6 +404,47 @@ final class MonitorWindow extends javax.swing.JFrame {
                     : monitoring ? new Color(18, 54, 52) : new Color(66, 51, 28));
             clock.setText(timestamp == 0 ? "Cập nhật: --"
                     : "Cập nhật: " + MonitorFrame.formatTime(timestamp));
+        }
+    }
+
+    /** Biểu tượng điều khiển cửa sổ (thu nhỏ, phóng to, khôi phục, đóng) vẽ bằng Java2D. */
+    private static final class WindowControlIcon implements Icon {
+        enum Kind { MINIMIZE, MAXIMIZE, RESTORE, CLOSE }
+
+        private final Kind kind;
+        private final Color color;
+
+        WindowControlIcon(Kind kind, Color color) {
+            this.kind = kind;
+            this.color = color;
+        }
+
+        @Override public int getIconWidth() { return 12; }
+        @Override public int getIconHeight() { return 12; }
+
+        @Override
+        public void paintIcon(Component component, Graphics graphics, int x, int y) {
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.translate(x, y);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(color);
+            g.setStroke(new BasicStroke(1.4f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            switch (kind) {
+                case MINIMIZE -> g.drawLine(1, 6, 10, 6);
+                case MAXIMIZE -> g.drawRect(1, 1, 9, 9);
+                case RESTORE -> {
+                    g.drawRect(1, 3, 7, 7);
+                    g.drawLine(3, 3, 3, 1);
+                    g.drawLine(3, 1, 10, 1);
+                    g.drawLine(10, 1, 10, 8);
+                    g.drawLine(10, 8, 8, 8);
+                }
+                case CLOSE -> {
+                    g.drawLine(2, 2, 9, 9);
+                    g.drawLine(9, 2, 2, 9);
+                }
+            }
+            g.dispose();
         }
     }
 }

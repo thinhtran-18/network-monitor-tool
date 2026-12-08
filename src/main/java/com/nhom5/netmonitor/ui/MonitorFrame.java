@@ -12,7 +12,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import javax.swing.JPanel;
 
-/** Responsive content card hosted inside the shared application window. */
+/** Thẻ nội dung co giãn theo chiều ngang được đặt bên trong cửa sổ chính dùng chung. */
 abstract class MonitorFrame extends JPanel {
     static final int SIDEBAR_WIDTH = 240;
     static final int HEADER_HEIGHT = 64;
@@ -38,6 +38,7 @@ abstract class MonitorFrame extends JPanel {
         setMinimumSize(new Dimension(0, logicalHeight));
     }
 
+    /** Chuyển tọa độ thiết kế 1440x900 sang tọa độ vùng nội dung (bỏ phần sidebar và header). */
     protected final void addPageComponent(Component component) {
         Rectangle bounds = component.getBounds();
         bounds.translate(-SIDEBAR_WIDTH, -HEADER_HEIGHT);
@@ -49,6 +50,7 @@ abstract class MonitorFrame extends JPanel {
     final int pageIndex() { return pageIndex; }
     final int logicalWidth() { return logicalWidth; }
 
+    /** Lưu trạng thái kích thước và cỡ chữ gốc trước khi áp dụng co giãn responsive. */
     final void prepareResponsiveLayout() {
         original.clear();
         capture(this);
@@ -63,6 +65,7 @@ abstract class MonitorFrame extends JPanel {
         }
     }
 
+    /** Co giãn vị trí ngang và cỡ chữ theo tỷ lệ chiều rộng thực tế (tối đa 1.0). */
     @Override
     public void doLayout() {
         if (!responsiveReady || getWidth() <= 0) return;
@@ -92,6 +95,7 @@ abstract class MonitorFrame extends JPanel {
         session.showStatus(this, status, timestamp);
     }
 
+    /** Định dạng mốc thời gian epoch millis thành chuỗi HH:mm:ss theo múi giờ hệ thống. */
     static String formatTime(long timestamp) {
         return DateTimeFormatter.ofPattern("HH:mm:ss")
                 .withZone(ZoneId.systemDefault())
