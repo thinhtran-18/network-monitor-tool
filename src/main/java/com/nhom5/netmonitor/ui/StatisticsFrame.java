@@ -22,10 +22,15 @@ import javax.swing.JToggleButton;
 import javax.swing.SwingConstants;
 import javax.swing.SwingWorker;
 
-/** Màn hình Statistics hiển thị thống kê theo phiên, biểu đồ theo khoảng thời gian, bảng top IP/Port và xuất CSV. */
+/**
+ * Màn hình Statistics (tab thứ ba) hiển thị số liệu tổng hợp theo phiên đo, biểu đồ lưu lượng
+ * có thể đổi cửa sổ 1 / 5 / 15 phút, xếp hạng top 5 IP/Port đầu bên kia và tính năng xuất CSV.
+ */
 public final class StatisticsFrame extends MonitorFrame {
+    // 4 thẻ thống kê phía trên: tổng nhận, tổng gửi, tốc độ trung bình và tốc độ cao nhất
     private final JLabel[] values = new JLabel[4];
     private final JLabel[] details = new JLabel[4];
+    // 5 dòng xếp hạng top IP hoặc Port đầu bên kia kèm thanh tiến trình tỷ lệ
     private final JLabel[] breakdown = new JLabel[5];
     private final JProgressBar[] bars = new JProgressBar[5];
     private final TrafficChart chart = new TrafficChart(18, 52, 1116, 212);
@@ -34,9 +39,12 @@ public final class StatisticsFrame extends MonitorFrame {
     private InterfaceInfo viewedCard;
     private List<BandwidthSample> history = List.of();
     private List<ConnectionInfo> connections = List.of();
+    // Cửa sổ thời gian đang chọn (mặc định 1 phút = 60.000 ms), áp dụng cho cả biểu đồ và xuất CSV
     private long duration = 60_000L;
+    // false = gom nhóm theo địa chỉ IP đầu bên kia; true = gom nhóm theo cổng (Port) đầu bên kia
     private boolean groupByPort;
 
+    /** Khởi tạo đầy đủ thanh chọn khoảng thời gian, 4 thẻ chỉ số, biểu đồ và bảng top kết nối. */
     StatisticsFrame(MonitorSession session) {
         super(session, "Statistics", 2, 1440, 900);
         addTimeControls();
@@ -49,6 +57,7 @@ public final class StatisticsFrame extends MonitorFrame {
         addBreakdown();
     }
 
+    /** Tạo nhóm nút chọn cửa sổ thời gian (1 / 5 / 15 phút), thông tin card đang xem và nút Xuất CSV. */
     private void addTimeControls() {
         addPageComponent(UiTheme.label("Khoảng thời gian", 264, 94, 104, 38, 12, UiTheme.MUTED, false));
         ButtonGroup group = new ButtonGroup();
@@ -61,6 +70,7 @@ public final class StatisticsFrame extends MonitorFrame {
             JToggleButton button = new JToggleButton(labels[i], i == 0);
             button.setBounds(x, 94, buttonWidth, 38);
             UiTheme.styleButton(button, UiTheme.INPUT, UiTheme.WHITE);
+            // Khi đổi khoảng thời gian, vẽ lại biểu đồ ngay bằng lịch sử hiện có
             button.addActionListener(e -> {
                 duration = selectedDuration;
                 chart.showSamples(history, duration);
@@ -81,6 +91,7 @@ public final class StatisticsFrame extends MonitorFrame {
         addPageComponent(export);
     }
 
+    /** Tạo 4 thẻ chỉ số tổng hợp theo phiên (tổng nhận, tổng gửi, tốc độ trung bình, tốc độ cao nhất). */
     private void addMetricCards() {
         String[] titles = {
             "Tổng đã nhận (theo phiên)",
@@ -99,6 +110,7 @@ public final class StatisticsFrame extends MonitorFrame {
         }
     }
 
+    /** Tạo khung bảng xếp hạng 5 địa chỉ IP hoặc Port đầu bên kia có nhiều kết nối nhất. */
     private void addBreakdown() {
         SurfacePanel card = new SurfacePanel(264, 576, 1152, 300);
         card.add(UiTheme.label("Số kết nối theo đầu bên kia", 20, 18, 580, 28, 16, UiTheme.WHITE, true));
@@ -131,7 +143,10 @@ public final class StatisticsFrame extends MonitorFrame {
         updateBreakdown();
     }
 
-    /** Cập nhật số liệu tổng hợp theo phiên, biểu đồ và thống kê kết nối từ phiên hiện tại. */
+    /**
+     * Cập nhật toàn bộ số liệu thống kê, biểu đồ và bảng top kết nối từ {@link MonitorSession}.
+     * Chỉ vẽ lại biểu đồ khi card hoặc danh sách mẫu thay đổi, và chỉ tính lại top IP/Port khi danh sách kết nối đổi.
+     */
     void showData(InterfaceInfo card, BandwidthCardState state, String errorMessage,
                   List<BandwidthSample> history, List<ConnectionInfo> connections,
                   long received, long sent, double avgDown, double avgUp, double maxDown, double maxUp) {
@@ -149,6 +164,7 @@ public final class StatisticsFrame extends MonitorFrame {
         boolean ready = !history.isEmpty();
         if (cardChanged || !this.history.equals(history)) chart.showSamples(history, duration);
         this.history = history;
+        // So sánh tham chiếu vì MonitorSession tạo danh sách mới mỗi lần quét kết nối
         if (this.connections != connections) {
             this.connections = connections;
             updateBreakdown();
@@ -167,7 +183,11 @@ public final class StatisticsFrame extends MonitorFrame {
         details[3].setText(ready ? "Gửi " + TrafficChart.rate(maxUp) : "");
     }
 
-    /** Gom nhóm và xếp hạng 5 địa chỉ IP hoặc Port đầu bên kia có nhiều kết nối nhất. */
+    /**
+     * Gom nhóm và xếp hạng 5 địa chỉ IP hoặc Port đầu bên kia có nhiều kết nối nhất.
+     * Bỏ qua các kết nối chưa có cổng đích ({@code remotePort <= 0} như socket đang LISTEN),
+     * sau đó chuẩn hóa độ dài thanh {@link JProgressBar} theo phần tử đứng đầu (100%).
+     */
     private void updateBreakdown() {
         Map<String, Long> counts = connections.stream()
                 .filter(row -> row.remotePort() > 0)
@@ -185,8 +205,12 @@ public final class StatisticsFrame extends MonitorFrame {
         }
     }
 
-    /** Lọc mẫu trong cửa sổ thời gian đang chọn và ghi tệp CSV ở luồng nền bằng {@link SwingWorker}. */
+    /**
+     * Lọc các mẫu băng thông của card đang xem trong cửa sổ thời gian (1 / 5 / 15 phút)
+     * và ghi ra tệp CSV UTF-8 ở luồng nền bằng {@link SwingWorker} để không làm đơ giao diện.
+     */
     private void exportHistory() {
+        // Chụp lại trạng thái hiện tại trên EDT trước khi mở hộp thoại chọn tệp và chạy luồng nền
         InterfaceInfo exportCard = this.viewedCard;
         List<BandwidthSample> currentHistory = this.history;
         long activeDuration = this.duration;
@@ -194,6 +218,7 @@ public final class StatisticsFrame extends MonitorFrame {
             JOptionPane.showMessageDialog(this, "Chưa có mẫu băng thông trong khoảng đã chọn để xuất.");
             return;
         }
+        // Xác định mốc [start, end] dựa trên mẫu mới nhất và cửa sổ thời gian đang chọn
         long end = currentHistory.get(currentHistory.size() - 1).timestampMillis();
         long start = end - activeDuration;
         String cardId = exportCard.id();
@@ -214,6 +239,7 @@ public final class StatisticsFrame extends MonitorFrame {
                 "Xuất CSV", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
 
         String defaultCardName = exportCard.displayName();
+        // Ghi tệp trong SwingWorker để tác vụ I/O đĩa không chặn Event Dispatch Thread
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws IOException {
                 try (var writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
@@ -231,6 +257,7 @@ public final class StatisticsFrame extends MonitorFrame {
                 return null;
             }
 
+            /** Chạy lại trên EDT sau khi ghi xong để hiển thị thông báo thành công hoặc chi tiết lỗi. */
             @Override protected void done() {
                 try {
                     get();
@@ -253,13 +280,17 @@ public final class StatisticsFrame extends MonitorFrame {
         }.execute();
     }
 
+    /** Thay thế các ký tự không hợp lệ trong tên tệp (dấu cách, gạch chéo, hai chấm...) bằng dấu gạch dưới. */
     private static String sanitizeFileNamePart(String raw) {
         if (raw == null || raw.isBlank()) return "card";
         String sanitized = raw.replaceAll("[^a-zA-Z0-9._-]", "_");
         return sanitized.isBlank() ? "card" : sanitized;
     }
 
-    /** Bao dấu ngoặc kép và nhân đôi dấu ngoặc kép bên trong khi giá trị chứa ký tự đặc biệt của CSV. */
+    /**
+     * Escape giá trị chuỗi theo chuẩn RFC 4180 cho định dạng CSV:
+     * nếu chuỗi chứa dấu phẩy, ngoặc kép hoặc xuống dòng thì bao bằng ngoặc kép và nhân đôi dấu {@code "} bên trong.
+     */
     private static String csvEscape(String value) {
         if (value == null) return "";
         boolean needsQuotes = value.indexOf(',') >= 0
@@ -270,5 +301,6 @@ public final class StatisticsFrame extends MonitorFrame {
         return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 
+    /** Điểm khởi chạy độc lập mở trực tiếp màn hình Statistics (tab 2). */
     public static void main(String[] args) { MonitorSession.launch(2); }
 }

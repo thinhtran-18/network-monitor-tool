@@ -10,15 +10,25 @@ import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.plaf.basic.BasicToggleButtonUI;
 
-/** Bảng màu và các hàm tạo thành phần Swing dùng chung cho toàn bộ giao diện NetMonitor. */
+/**
+ * Bảng màu (Dark Theme) và các hàm tiện ích tạo/định kiểu thành phần Swing dùng chung cho toàn bộ NetMonitor.
+ * <p>
+ * Tập trung toàn bộ hằng số màu và logic tạo nút/nhãn tại một chỗ giúp giao diện 4 màn hình đồng nhất
+ * và dễ chỉnh sửa khi cần đổi phong cách.
+ */
 final class UiTheme {
+    // --- Màu nền và đường viền bố cục ---
     static final Color BG = new Color(11, 18, 32);
     static final Color SIDEBAR = new Color(17, 29, 48);
     static final Color CARD = new Color(24, 38, 60);
     static final Color EDGE = new Color(37, 52, 75);
     static final Color INPUT = new Color(14, 26, 43);
+
+    // --- Màu chữ ---
     static final Color WHITE = new Color(241, 245, 249);
     static final Color MUTED = new Color(148, 163, 184);
+
+    // --- Màu nút bấm và thanh điều hướng theo trạng thái tương tác ---
     static final Color BLUE = new Color(37, 99, 235);
     static final Color BLUE_HOVER = new Color(59, 130, 246);
     static final Color BLUE_PRESSED = new Color(29, 78, 216);
@@ -26,6 +36,8 @@ final class UiTheme {
     static final Color BUTTON_PRESSED = new Color(48, 69, 99);
     static final Color NAV_HOVER = new Color(26, 42, 66);
     static final Color NAV_SELECTED = new Color(32, 49, 79);
+
+    // --- Màu ngữ nghĩa cho biểu đồ và trạng thái kết nối ---
     static final Color TEAL = new Color(45, 212, 191);
     static final Color UPLOAD = new Color(96, 165, 250);
     static final Color GREEN = new Color(34, 197, 94);
@@ -33,9 +45,10 @@ final class UiTheme {
     static final Color RED = new Color(248, 113, 113);
     static final Color DISABLED = new Color(71, 85, 105);
 
+    /** Lớp tiện ích thuần static, không cho phép khởi tạo đối tượng. */
     private UiTheme() { }
 
-    /** Tạo nhãn có tọa độ tuyệt đối theo bố cục thiết kế 1440x900. */
+    /** Tạo nhãn có tọa độ tuyệt đối theo bố cục thiết kế 1440x900 với font Segoe UI. */
     static JLabel label(String text, int x, int y, int w, int h, int size, Color color, boolean bold) {
         JLabel label = new JLabel(text);
         label.setBounds(x, y, w, h);
@@ -44,7 +57,10 @@ final class UiTheme {
         return label;
     }
 
-    /** Tạo ô nhập liệu nền tối đồng bộ cho màn Connections và Socket Test. */
+    /**
+     * Tạo ô nhập liệu nền tối đồng bộ cho màn Connections và Socket Test.
+     * Dùng font đơn cách (Consolas) để các giá trị IP, cổng (port) và từ khóa lọc thẳng hàng, dễ đọc.
+     */
     static JTextField textField(String text) {
         JTextField field = new JTextField(text);
         field.setBackground(INPUT);
@@ -57,7 +73,10 @@ final class UiTheme {
         return field;
     }
 
-    /** Áp dụng trạng thái và màu hiển thị của card mạng lên nhãn trạng thái. */
+    /**
+     * Áp dụng nội dung, màu sắc và tooltip tương ứng với trạng thái hoạt động của card mạng lên nhãn hiển thị.
+     * Khi có lỗi, tooltip sẽ chứa thông điệp lỗi chi tiết để người dùng rê chuột xem thêm.
+     */
     static void applyCardState(JLabel target, MonitorSession.BandwidthCardState state, String errorMessage) {
         String tooltip = (errorMessage != null && !errorMessage.isBlank()) ? errorMessage : null;
         switch (state) {
@@ -89,10 +108,15 @@ final class UiTheme {
         }
     }
 
-    /** Gắn giao diện hover/pressed/selected thống nhất cho nút bấm và nút chuyển trạng thái. */
+    /**
+     * Gắn phong cách nền tối và hiệu ứng hover/pressed/selected/disabled thống nhất cho nút bấm ({@code JButton})
+     * và nút chuyển trạng thái ({@code JToggleButton}).
+     * <p>
+     * Lắng nghe {@code ButtonModel.addChangeListener} để tự động đổi màu nền/chữ mỗi khi trạng thái nút thay đổi.
+     */
     static void styleButton(AbstractButton button, Color normal, Color foreground) {
         if (button instanceof JToggleButton) {
-            // Dùng BasicToggleButtonUI để nền tùy chỉnh hiển thị đúng trên Windows LookAndFeel.
+            // Dùng BasicToggleButtonUI để nền tùy chỉnh hiển thị đúng trên Windows LookAndFeel (vốn hay ghi đè màu nền).
             button.setUI(new BasicToggleButtonUI());
         }
         button.setBackground(normal);
@@ -106,9 +130,14 @@ final class UiTheme {
                 BorderFactory.createLineBorder(EDGE),
                 BorderFactory.createEmptyBorder(0, 10, 0, 10)));
         button.getModel().addChangeListener(event -> updateButtonState(button, normal, foreground));
+        // Áp dụng màu ngay lập tức cho trạng thái ban đầu trước khi có sự kiện chuột đầu tiên.
         updateButtonState(button, normal, foreground);
     }
 
+    /**
+     * Cập nhật màu nền và màu chữ của nút theo thứ tự ưu tiên:
+     * vô hiệu hóa (disabled) → đang nhấn giữ (pressed & armed) → đang rê chuột (hover) → trạng thái mặc định/đang chọn.
+     */
     private static void updateButtonState(AbstractButton button, Color normal, Color foreground) {
         if (!button.isEnabled()) {
             button.setBackground(DISABLED);
@@ -118,6 +147,7 @@ final class UiTheme {
 
         boolean toggle = button instanceof JToggleButton;
         boolean selected = toggle && ((JToggleButton) button).isSelected();
+        // Kiểm tra cả isPressed() và isArmed() để chỉ đổi màu nhấn khi con trỏ vẫn nằm trong phạm vi nút.
         boolean pressed = button.getModel().isPressed() && button.getModel().isArmed();
         boolean hovered = button.getModel().isRollover();
         Color base = selected ? BLUE : normal;

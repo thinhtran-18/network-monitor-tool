@@ -29,33 +29,63 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import javax.swing.SwingUtilities;
 
-/** Phiên điều phối dùng chung các bộ giám sát, dữ liệu lịch sử và luồng nền cho 4 màn hình giao diện. */
+/**
+ * Bộ điều phối trung tâm (Session Controller) dùng chung cho cả 4 màn hình giao diện:
+ * Dashboard, Connections, Statistics và Socket Test.
+ * <p>
+ * Nhiệm vụ chính:
+ * <ul>
+ *   <li>Khởi tạo và quản lý vòng đời các dịch vụ nền: {@link BandwidthMonitor}, {@link ConnectionMonitor}, {@link SocketService}.</li>
+ *   <li>Tách biệt danh sách card đang theo dõi nền ({@link #trackedCards}) với card đang xem chi tiết ({@link #viewedCard}).</li>
+ *   <li>Đảm bảo an toàn đa luồng: mọi thao tác I/O chạy trên luồng nền, mọi cập nhật giao diện Swing đi qua {@link #onEdt(Runnable)}.</li>
+ * </ul>
+ */
 final class MonitorSession {
+    /** Các trạng thái hoạt động có thể có của card mạng đang được theo dõi băng thông. */
     enum BandwidthCardState {
+        /** Người dùng chưa chọn card nào hoặc máy không có card khả dụng. */
         NO_CARD_SELECTED,
+        /** Đã chọn card và đang chờ mẫu đo băng thông đầu tiên trả về. */
         WAITING_SAMPLE,
+        /** Đang nhận mẫu băng thông bình thường. */
         MONITORING,
+        /** Card mạng bị rút/ngắt kết nối hoặc không còn tồn tại trong hệ thống. */
         CARD_LOST,
+        /** Xảy ra lỗi hệ thống khi đọc bộ đếm băng thông từ card. */
         READ_ERROR
     }
 
+    /** Cửa sổ lịch sử băng thông giữ lại để vẽ biểu đồ và thống kê (15 phút = 900 giây). */
     static final long HISTORY_MILLIS = 15 * 60 * 1000L;
+    /** Lưu tối đa 4 màn hình con theo chỉ số 0..3 (khởi tạo lười khi người dùng mở lần đầu). */
     private final MonitorFrame[] pages = new MonitorFrame[4];
+    /**
+     * Luồng nền đơn (daemon) thực thi các tác vụ có thể chặn (khởi tạo OSHI, quét kết nối, thao tác socket)
+     * để giao diện Swing không bị đơ.
+     */
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "monitor-session");
         thread.setDaemon(true);
         return thread;
     });
     private final MonitorWindow window;
+    /**
+     * Luồng nền riêng (non-daemon) chuyên ghi/đóng tệp CSV tuần tự.
+     * Cố ý đặt non-daemon để JVM không tắt đột ngột trước khi dữ liệu CSV kịp ghi xong xuống đĩa;
+     * do đó {@link #close()} bắt buộc phải gọi {@code csvWorker.shutdown()} để giải phóng luồng này.
+     */
     private final ExecutorService csvWorker = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "socket-csv");
         return thread;
     });
+    /** Khóa đồng bộ điều phối việc gửi tác vụ vào {@link #csvWorker} cùng cờ {@link #csvRequested} và {@link #csvGeneration}. */
     private final Object csvDispatchLock = new Object();
     private volatile boolean csvRequested;
+    /** Số thế hệ phiên ghi CSV; tăng mỗi khi bắt đầu/dừng ghi để bỏ qua các lỗi trễ của phiên cũ. */
     private long csvGeneration;
-    private SocketCsvLog csvLog; // Accessed only by csvWorker.
+    private SocketCsvLog csvLog; // Chỉ được truy cập trên luồng csvWorker.
     private Path csvPath;
+    /** Bộ đệm vòng lưu tối đa 500 sự kiện socket gần nhất để hiển thị và xuất CSV (chỉ truy cập trên EDT). */
     private final ArrayDeque<SocketService.Event> socketEvents = new ArrayDeque<>(); // EDT only.
     final SocketService socket = new SocketService(
             status -> onEdt(() -> {
@@ -65,13 +95,20 @@ final class MonitorSession {
     private ConnectionMonitor connections;
     private BandwidthMonitor bandwidth;
     private MonitorFrame current;
+    /** Cờ báo hiệu phiên đã đóng, dùng để chặn mọi callback đến muộn sau khi người dùng thoát ứng dụng. */
     private volatile boolean closed;
     private List<ConnectionInfo> rows = List.of();
     private boolean connectionError;
     private String connectionErrorMessage;
     private long connectionsAt;
+    /** Bộ lưu lịch sử băng thông riêng biệt cho nhiều card (tối đa 900 mẫu/card ≈ 15 phút). */
     private final MultiCardTracker bandwidthTracker = new MultiCardTracker(900);
+    /**
+     * Tập ID các card đang được theo dõi nền (giữ thứ tự thêm bằng {@code LinkedHashSet}).
+     * Tách riêng khỏi {@link #viewedCard} để người dùng chuyển qua lại giữa các card mà không mất lịch sử tích lũy.
+     */
     private final Set<String> trackedCards = new LinkedHashSet<>();
+    /** ID của card đang được hiển thị chi tiết trên Dashboard và Statistics. */
     private String viewedCard;
     private final Map<String, BandwidthCardState> cardStates = new HashMap<>();
     private final Map<String, String> cardErrors = new HashMap<>();
@@ -92,6 +129,7 @@ final class MonitorSession {
         return new MonitorSession(false);
     }
 
+    /** Điểm khởi chạy giao diện: tạo phiên trên Swing EDT, mở trang mặc định rồi khởi động các monitor ở luồng nền. */
     static void launch(int page) {
         SwingUtilities.invokeLater(() -> {
             MonitorSession session = new MonitorSession();
@@ -100,6 +138,10 @@ final class MonitorSession {
         });
     }
 
+    /**
+     * Chuyển sang màn hình có chỉ số {@code page} (0: Dashboard, 1: Connections, 2: Statistics, 3: Socket Test).
+     * Các trang được khởi tạo lười (lazy initialization) ở lần mở đầu tiên để rút ngắn thời gian khởi động.
+     */
     void show(int page) {
         if (closed || page < 0 || page >= pages.length) return;
         MonitorFrame next = pages[page];
@@ -120,10 +162,15 @@ final class MonitorSession {
         refresh();
     }
 
+    /** Cập nhật thanh trạng thái trên Header nếu {@code page} đúng là màn hình đang mở. */
     void showStatus(MonitorFrame page, String status, long timestamp) {
         if (!closed && current == page && window != null) window.showStatus(page, status, timestamp);
     }
 
+    /**
+     * Khởi động {@link ConnectionMonitor} và {@link BandwidthMonitor} trên luồng nền {@link #worker}.
+     * Mọi kết quả/lỗi trả về từ các bộ giám sát đều được đẩy về EDT qua {@link #onEdt(Runnable)} trước khi đụng vào UI.
+     */
     private void start() {
         try {
             connections = new ConnectionMonitor();
@@ -168,6 +215,7 @@ final class MonitorSession {
                     b.speedBitsPerSec() > 0 && isActiveAdapter(b),
                     a.speedBitsPerSec() > 0 && isActiveAdapter(a)));
             List<InterfaceInfo> cards = List.copyOf(sortedCards);
+            // Tự động chọn card vật lý đang hoạt động đầu tiên làm card mặc định (nếu không có thì lấy card đầu danh sách).
             InterfaceInfo preferred = cards.stream()
                     .filter(card -> card.speedBitsPerSec() > 0)
                     .filter(MonitorSession::isActiveAdapter)
@@ -227,18 +275,22 @@ final class MonitorSession {
         return bandwidthTracker.getHistory(cardId);
     }
 
+    /** Nạp lại danh sách card khả dụng, tập card đang theo dõi và card đang xem cho màn Dashboard. */
     void loadCards(DashboardFrame dashboard) {
         dashboard.setCards(availableCards, trackedCardIds(), viewedCard());
     }
 
+    /** Trả về danh sách bất biến tất cả card mạng phát hiện được trên máy. */
     List<InterfaceInfo> availableCards() {
         return availableCards;
     }
 
+    /** Trả về bản sao bất biến tập ID các card đang được theo dõi nền. */
     Set<String> trackedCardIds() {
         return Set.copyOf(trackedCards);
     }
 
+    /** Tìm đối tượng {@link InterfaceInfo} tương ứng với card đang xem chi tiết ({@code null} nếu chưa chọn). */
     InterfaceInfo viewedCard() {
         if (viewedCard == null) return null;
         return availableCards.stream()
@@ -247,6 +299,7 @@ final class MonitorSession {
                 .orElse(null);
     }
 
+    /** Xác định trạng thái hiển thị của card đang xem (ưu tiên báo lỗi cục bộ của card hoặc lỗi toàn cục nếu có). */
     BandwidthCardState viewedCardState() {
         if (globalBandwidthError != null) {
             if (viewedCard != null) {
@@ -263,6 +316,7 @@ final class MonitorSession {
         return cardStates.getOrDefault(viewedCard, BandwidthCardState.WAITING_SAMPLE);
     }
 
+    /** Trả về thông điệp lỗi chi tiết của card đang xem (nếu không có thì lấy lỗi băng thông toàn cục). */
     String viewedCardError() {
         if (viewedCard != null) {
             String cardError = cardErrors.get(viewedCard);
@@ -301,6 +355,7 @@ final class MonitorSession {
             bandwidthTracker.clear(cardId);
             cardStates.remove(cardId);
             cardErrors.remove(cardId);
+            // Nếu vừa bỏ theo dõi đúng card đang xem, tự động chuyển sang card đầu tiên còn lại trong tập theo dõi.
             if (Objects.equals(viewedCard, cardId)) {
                 viewedCard = trackedCards.isEmpty() ? null : trackedCards.iterator().next();
             }
@@ -312,11 +367,15 @@ final class MonitorSession {
         refresh();
     }
 
+    /** Bí danh của {@link #viewCard(InterfaceInfo)} để tương thích với các lệnh chọn card từ UI. */
     void select(InterfaceInfo card) {
         viewCard(card);
     }
 
-    /** Chuyển card đang xem chi tiết mà vẫn giữ nguyên lịch sử và trạng thái theo dõi của các card khác. */
+    /**
+     * Chuyển card đang xem chi tiết mà vẫn giữ nguyên lịch sử và trạng thái theo dõi của các card khác.
+     * Nếu card mới chọn chưa nằm trong {@link #trackedCards}, tự động bật theo dõi cho card đó.
+     */
     void viewCard(InterfaceInfo card) {
         if (card == null) {
             viewedCard = null;
@@ -341,6 +400,7 @@ final class MonitorSession {
         refresh();
     }
 
+    /** Đẩy bản sao danh sách card đang theo dõi xuống {@link BandwidthMonitor} trên luồng nền. */
     private void updateSelectedInterfaces() {
         if (closed || bandwidth == null) return;
         Set<String> snapshot = Set.copyOf(trackedCards);
@@ -351,6 +411,10 @@ final class MonitorSession {
         });
     }
 
+    /**
+     * Tiếp nhận mẫu đo băng thông mới trên EDT: ghi vào {@link MultiCardTracker},
+     * cập nhật trạng thái card thành {@code MONITORING}, và nếu đúng là card đang xem thì gửi qua socket và vẽ lại UI.
+     */
     private void accept(BandwidthSample sample) {
         String id = sample.interfaceId();
         if (!trackedCards.contains(id)) return;
@@ -364,6 +428,7 @@ final class MonitorSession {
         }
     }
 
+    /** Xử lý lỗi đọc băng thông (lỗi toàn cục nếu {@code interfaceId == null}, hoặc phân loại mất card / lỗi đọc cho từng card). */
     private void handleBandwidthError(String interfaceId, Throwable error) {
         String message = (error == null || error.getMessage() == null || error.getMessage().isBlank())
                 ? "Lỗi đọc card mạng"
@@ -385,6 +450,7 @@ final class MonitorSession {
         }
     }
 
+    /** Quy đổi trạng thái card mạng sang chuỗi tiếng Việt hiển thị trên badge trạng thái của Header. */
     static String headerStatusText(BandwidthCardState state, boolean noCardsAvailable) {
         return switch (state) {
             case NO_CARD_SELECTED -> noCardsAvailable ? "Không có card mạng" : "Chưa chọn card";
@@ -397,6 +463,10 @@ final class MonitorSession {
 
     private SocketTestFrame socketPage() { return (SocketTestFrame) pages[3]; }
 
+    /**
+     * Đồng bộ dữ liệu mới nhất từ phiên sang đúng màn hình đang hiển thị ({@link #current}).
+     * Chỉ cập nhật màn hình đang mở để tiết kiệm tài nguyên vẽ đồ họa.
+     */
     private void refresh() {
         BandwidthHistory cardHistory = viewedCard == null ? null : bandwidthTracker.getHistory(viewedCard);
         BandwidthSample latest = cardHistory == null ? null : cardHistory.latest();
@@ -429,6 +499,7 @@ final class MonitorSession {
         }
     }
 
+    /** Chạy thao tác mạng (mở server, kết nối client, ngắt kết nối) trên luồng nền và báo lỗi về màn Socket Test nếu có. */
     void runSocketAction(Runnable action) {
         if (closed) return;
         worker.execute(() -> {
@@ -443,6 +514,7 @@ final class MonitorSession {
         });
     }
 
+    /** Khởi chạy phép đo băng thông TCP với dung lượng {@code bytes} trên luồng nền. */
     void measureSocket(long bytes) {
         runSocketAction(() -> {
             if (!socket.measure(bytes)) {
@@ -455,6 +527,11 @@ final class MonitorSession {
         });
     }
 
+    /**
+     * Nhận sự kiện phát sinh từ {@link SocketService}:
+     * 1) Nếu đang bật ghi CSV liên tục, đẩy tác vụ ghi vào {@link #csvWorker} kèm {@code generation} hiện tại.
+     * 2) Đẩy sự kiện lên EDT để lưu vào bộ đệm 500 dòng và hiển thị trên bảng nhật ký Socket Test.
+     */
     private void acceptSocketEvent(SocketService.Event event) {
         synchronized (csvDispatchLock) {
             if (closed) return;
@@ -477,8 +554,13 @@ final class MonitorSession {
         });
     }
 
+    /** Xóa danh sách sự kiện socket đang lưu trong bộ đệm giao diện. */
     void clearSocketEvents() { socketEvents.clear(); }
 
+    /**
+     * Bắt đầu phiên ghi CSV liên tục tới tệp {@code path} trên {@link #csvWorker}.
+     * Tăng {@link #csvGeneration} để phân biệt với mọi phiên ghi trước đó.
+     */
     void startSocketCsv(Path path) {
         synchronized (csvDispatchLock) {
             if (closed || csvRequested) return;
@@ -496,6 +578,7 @@ final class MonitorSession {
         }
     }
 
+    /** Dừng phiên ghi CSV liên tục, tăng {@link #csvGeneration} và đóng tệp an toàn trên {@link #csvWorker}. */
     void stopSocketCsv() {
         synchronized (csvDispatchLock) {
             if (closed) return;
@@ -512,12 +595,17 @@ final class MonitorSession {
         }
     }
 
+    /**
+     * Xuất ảnh chụp (snapshot) các sự kiện socket hiện có ra tệp CSV mới trên {@link #csvWorker}.
+     * Chụp {@code List.copyOf(socketEvents)} ngay trên EDT để tránh xung đột dữ liệu khi luồng nền đọc.
+     */
     void exportSocketCsv(Path path) {
         List<SocketService.Event> snapshot = List.copyOf(socketEvents);
         synchronized (csvDispatchLock) {
             if (closed) return;
             csvWorker.execute(() -> {
                 try {
+                    // Chặn ghi đè lên chính tệp đang mở để ghi liên tục nhằm tránh hỏng dữ liệu.
                     if (csvPath != null && Files.exists(path) && Files.isSameFile(csvPath, path)) {
                         throw new IOException("Hãy chọn tệp khác với tệp CSV đang ghi liên tục.");
                     }
@@ -531,6 +619,7 @@ final class MonitorSession {
         }
     }
 
+    /** Đóng luồng ghi tệp CSV hiện tại (chỉ gọi trên luồng {@link #csvWorker}). */
     private void closeCsv() throws IOException {
         SocketCsvLog previous = csvLog;
         csvLog = null;
@@ -538,6 +627,10 @@ final class MonitorSession {
         if (previous != null) previous.close();
     }
 
+    /**
+     * Xử lý lỗi khi mở/ghi/đóng CSV: đóng tệp an toàn và chỉ đặt lại trạng thái {@code csvRequested}/UI
+     * nếu {@code generation} khớp với phiên ghi hiện tại (tránh lỗi cũ ghi đè trạng thái của phiên ghi mới).
+     */
     private void closeCsvAfterFailure(IOException failure, long generation) {
         synchronized (csvDispatchLock) {
             if (csvGeneration == generation) csvRequested = false;
@@ -598,7 +691,12 @@ final class MonitorSession {
         });
     }
 
-    /** Đóng toàn bộ tài nguyên (CSV logger, cửa sổ, socket và các monitor nền) khi thoát ứng dụng. */
+    /**
+     * Đóng toàn bộ tài nguyên (CSV logger, cửa sổ, socket và các monitor nền) theo đúng thứ tự khi thoát ứng dụng.
+     * <p>
+     * Khóa {@link #csvDispatchLock} đảm bảo không còn tác vụ CSV mới nào được gửi sau khi đặt {@code closed = true};
+     * tác vụ đóng tệp CSV cuối cùng được xếp vào {@link #csvWorker} rồi gọi {@code shutdown()} để giải phóng luồng non-daemon này.
+     */
     void close() {
         synchronized (csvDispatchLock) {
             if (closed) return;
@@ -622,7 +720,10 @@ final class MonitorSession {
         worker.shutdown();
     }
 
-    /** Đẩy tác vụ cập nhật giao diện sang Swing Event Dispatch Thread nếu phiên chưa đóng. */
+    /**
+     * Đẩy tác vụ cập nhật giao diện sang Swing Event Dispatch Thread (EDT) để đảm bảo an toàn luồng cho Swing.
+     * Kiểm tra lại {@code !closed} ngay trước khi chạy để tránh đụng vào cửa sổ đã bị hủy.
+     */
     private void onEdt(Runnable action) {
         SwingUtilities.invokeLater(() -> {
             if (!closed) action.run();
