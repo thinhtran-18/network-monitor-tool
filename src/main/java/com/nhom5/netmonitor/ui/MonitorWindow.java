@@ -16,7 +16,6 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.awt.event.MouseMotionAdapter;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.ArrayList;
@@ -35,27 +34,40 @@ import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.border.EmptyBorder;
 
-/** Cửa sổ chính duy nhất chứa thanh điều hướng và toàn bộ các màn hình con để tránh nhấp nháy khi chuyển trang. */
+/**
+ * Cửa sổ chính duy nhất ({@code JFrame}) của ứng dụng NetMonitor.
+ * <p>
+ * Thiết kế kiểu một cửa sổ duy nhất gồm thanh điều hướng {@link Sidebar}, thanh tiêu đề {@link Header}
+ * và vùng nội dung dùng {@link CardLayout} để chuyển giữa 4 màn hình mà không bị nhấp nháy.
+ * Cửa sổ tắt viền mặc định của hệ điều hành ({@code setUndecorated(true)}) để tự vẽ giao diện tối đồng bộ,
+ * đồng thời dùng {@code DO_NOTHING_ON_CLOSE} để mọi thao tác đóng đều đi qua {@link MonitorSession#close()}.
+ */
 final class MonitorWindow extends javax.swing.JFrame {
+    /** Kích thước vùng nội dung chuẩn (1440 - 240 sidebar = 1200, 900 - 64 header = 836). */
     private static final int LOGICAL_WIDTH = 1200;
     private static final int LOGICAL_HEIGHT = 836;
 
     private final MonitorSession session;
+    /** Quản lý chuyển đổi giữa các màn hình con bên trong {@link #pageDeck}. */
     private final CardLayout cards = new CardLayout();
     private final PageDeck pageDeck = new PageDeck();
     private final Header header = new Header();
     private final Sidebar sidebar;
     private boolean maximized = true;
+    /** Lưu vị trí và kích thước cửa sổ ở chế độ thu gọn để khôi phục đúng tọa độ sau khi phóng to. */
     private Rectangle normalBounds;
 
+    /** Khởi tạo khung cửa sổ chính, ghép Sidebar, Header, vùng cuộn nội dung và căn theo màn hình hiện tại. */
     MonitorWindow(MonitorSession session) {
         super("NetMonitor");
         this.session = session;
         sidebar = new Sidebar(session);
         setUndecorated(true);
+        // Chặn hành vi tự đóng mặc định để giải phóng luồng nền, socket và file CSV qua session.close().
         setDefaultCloseOperation(javax.swing.JFrame.DO_NOTHING_ON_CLOSE);
         setResizable(false);
 
+        // Khu vực bên phải gồm Header cố định phía trên và vùng nội dung có thanh cuộn dọc ở giữa.
         JPanel body = new JPanel(new BorderLayout());
         body.setBackground(UiTheme.BG);
         body.add(header, BorderLayout.NORTH);
@@ -69,12 +81,14 @@ final class MonitorWindow extends javax.swing.JFrame {
         scroll.getVerticalScrollBar().setBlockIncrement(120);
         body.add(scroll, BorderLayout.CENTER);
 
+        // Bố cục tổng thể: Sidebar cố định bên trái, phần body chiếm toàn bộ không gian còn lại.
         JPanel shell = new JPanel(new BorderLayout());
         shell.setBackground(UiTheme.BG);
         shell.add(sidebar, BorderLayout.WEST);
         shell.add(body, BorderLayout.CENTER);
         setContentPane(shell);
 
+        // Lấy vùng làm việc tối đa của màn hình (đã tự trừ thanh Taskbar của Windows).
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
         int normalW = Math.min(1280, screen.width - 80);
         int normalH = Math.min(780, screen.height - 80);
@@ -107,11 +121,13 @@ final class MonitorWindow extends javax.swing.JFrame {
         repaint();
     }
 
+    /** Đăng ký một màn hình con vào {@link CardLayout} theo chỉ số trang (0..3). */
     void addPage(int index, MonitorFrame page) {
         pageDeck.add(page, Integer.toString(index));
         pageDeck.revalidate();
     }
 
+    /** Hiển thị màn hình con theo chỉ số, đồng bộ trạng thái nút Sidebar và tiêu đề trên Header. */
     void showPage(int index, MonitorFrame page) {
         cards.show(pageDeck, Integer.toString(index));
         sidebar.select(index);
@@ -121,11 +137,18 @@ final class MonitorWindow extends javax.swing.JFrame {
         if (!isVisible()) setVisible(true);
     }
 
+    /** Cập nhật nhãn trạng thái và mốc thời gian mới nhất lên thanh Header. */
     void showStatus(MonitorFrame page, String status, long timestamp) {
         if (pageDeck.getComponentCount() == 0) return;
         header.showStatus(status, timestamp);
     }
 
+    /**
+     * Khung chứa các trang con dùng {@link CardLayout} và cài đặt {@link Scrollable}.
+     * <p>
+     * Việc ép {@code getScrollableTracksViewportWidth() == true} giúp chiều rộng trang luôn khớp
+     * với khung nhìn để kích hoạt cơ chế co giãn ngang trong {@link MonitorFrame#doLayout()} thay vì tạo thanh cuộn ngang.
+     */
     private final class PageDeck extends JPanel implements Scrollable {
         PageDeck() {
             super(cards);
@@ -147,12 +170,14 @@ final class MonitorWindow extends javax.swing.JFrame {
         }
 
         @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        /** Chỉ kéo giãn chiều cao theo viewport khi cửa sổ cao hơn chiều cao thiết kế; ngược lại bật cuộn dọc. */
         @Override public boolean getScrollableTracksViewportHeight() {
             return getParent() instanceof JViewport viewport
                     && viewport.getHeight() > getPreferredSize().height;
         }
     }
 
+    /** Thanh điều hướng bên trái chứa logo thương hiệu, 4 nút chuyển màn hình và nhãn phiên bản. */
     private static final class Sidebar extends JPanel {
         private final List<NavButton> buttons = new ArrayList<>();
 
@@ -166,6 +191,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
             top.add(Box.createVerticalStrut(18));
 
+            // Khối logo + tên ứng dụng ở góc trên bên trái.
             JPanel brand = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
             brand.setOpaque(false);
             brand.setBorder(new EmptyBorder(0, 20, 0, 8));
@@ -179,6 +205,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             top.add(brand);
             top.add(Box.createVerticalStrut(26));
 
+            // Danh sách 4 nút chuyển màn hình tương ứng với chỉ số trang 0..3 trong MonitorSession.
             JPanel navigation = new JPanel();
             navigation.setOpaque(false);
             navigation.setLayout(new BoxLayout(navigation, BoxLayout.Y_AXIS));
@@ -208,11 +235,13 @@ final class MonitorWindow extends javax.swing.JFrame {
             add(version, BorderLayout.SOUTH);
         }
 
+        /** Đánh dấu sáng nút tương ứng với trang đang mở và tắt sáng các nút còn lại. */
         void select(int index) {
             for (int i = 0; i < buttons.size(); i++) buttons.get(i).setActive(i == index);
         }
     }
 
+    /** Nút điều hướng tùy biến trên Sidebar, tự vẽ nền bo góc và vạch nhấn xanh khi đang được chọn. */
     private static final class NavButton extends JButton {
         private final SidebarIcon.Kind iconKind;
         private boolean active;
@@ -236,6 +265,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             setToolTipText(text);
         }
 
+        /** Đổi trạng thái chọn của nút (đậm chữ, sáng biểu tượng và vẽ lại nền). */
         void setActive(boolean value) {
             active = value;
             setForeground(active ? UiTheme.WHITE : UiTheme.MUTED);
@@ -244,6 +274,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             repaint();
         }
 
+        /** Tự vẽ nền bo góc theo trạng thái active / pressed / hover và thanh nhấn dọc bên trái khi active. */
         @Override protected void paintComponent(Graphics graphics) {
             Graphics2D g = (Graphics2D) graphics.create();
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -261,6 +292,7 @@ final class MonitorWindow extends javax.swing.JFrame {
         }
     }
 
+    /** Biểu tượng logo ứng dụng 36x36 vẽ bằng Java2D (nền xanh bo góc với đường sóng xung nhịp mạng). */
     private static final class LogoMark extends JPanel {
         LogoMark() {
             setPreferredSize(new Dimension(36, 36));
@@ -336,16 +368,31 @@ final class MonitorWindow extends javax.swing.JFrame {
             actions.add(close);
             add(actions, BorderLayout.EAST);
 
-            // Hỗ trợ kéo cửa sổ khi không phóng to và nhấp đúp thanh tiêu đề để phóng to/thu nhỏ.
-            addMouseListener(new MouseAdapter() {
+            // Hỗ trợ kéo toàn bộ cửa sổ JFrame khi đang ở chế độ thu gọn và nhấp đúp thanh tiêu đề để phóng to/thu nhỏ.
+            MouseAdapter dragHandler = new MouseAdapter() {
                 @Override public void mousePressed(MouseEvent event) {
                     if (!maximized && SwingUtilities.isLeftMouseButton(event)) {
-                        dragOffset = event.getPoint();
+                        // Tính độ lệch giữa con trỏ chuột trên màn hình và góc trên-trái của JFrame (không phụ thuộc vị trí Header).
+                        Point mouseOnScreen = event.getLocationOnScreen();
+                        Point frameLocation = MonitorWindow.this.getLocationOnScreen();
+                        dragOffset = new Point(mouseOnScreen.x - frameLocation.x, mouseOnScreen.y - frameLocation.y);
                     }
                 }
 
                 @Override public void mouseReleased(MouseEvent event) {
+                    if (dragOffset != null && !maximized) {
+                        // Lưu lại vị trí mới sau khi kéo để lần phóng to/thu gọn sau giữ đúng tọa độ.
+                        normalBounds = MonitorWindow.this.getBounds();
+                    }
                     dragOffset = null;
+                }
+
+                @Override public void mouseDragged(MouseEvent event) {
+                    if (!maximized && dragOffset != null && SwingUtilities.isLeftMouseButton(event)) {
+                        Point mouseOnScreen = event.getLocationOnScreen();
+                        // Bắt buộc gọi MonitorWindow.this.setLocation(...) để di chuyển cả cửa sổ JFrame thay vì riêng thanh Header.
+                        MonitorWindow.this.setLocation(mouseOnScreen.x - dragOffset.x, mouseOnScreen.y - dragOffset.y);
+                    }
                 }
 
                 @Override public void mouseClicked(MouseEvent event) {
@@ -353,17 +400,14 @@ final class MonitorWindow extends javax.swing.JFrame {
                         toggleMaximize();
                     }
                 }
-            });
-            addMouseMotionListener(new MouseMotionAdapter() {
-                @Override public void mouseDragged(MouseEvent event) {
-                    if (!maximized && dragOffset != null && SwingUtilities.isLeftMouseButton(event)) {
-                        Point screenPoint = event.getLocationOnScreen();
-                        setLocation(screenPoint.x - dragOffset.x, screenPoint.y - dragOffset.y);
-                    }
-                }
-            });
+            };
+            addMouseListener(dragHandler);
+            addMouseMotionListener(dragHandler);
+            titles.addMouseListener(dragHandler);
+            titles.addMouseMotionListener(dragHandler);
         }
 
+        /** Tạo nút điều khiển cửa sổ (thu nhỏ, phóng to/thu gọn, đóng) có hiệu ứng đổi màu khi hover/press. */
         private JButton controlButton(WindowControlIcon.Kind kind, String tooltip, Color hoverBg, Color pressBg) {
             JButton button = new JButton(new WindowControlIcon(kind, UiTheme.WHITE));
             button.setToolTipText(tooltip);
@@ -384,6 +428,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             return button;
         }
 
+        /** Đổi biểu tượng và tooltip của nút phóng to/thu gọn tương ứng với trạng thái cửa sổ hiện tại. */
         void updateMaximizeButton(boolean isMaximized) {
             maximize.setIcon(new WindowControlIcon(
                     isMaximized ? WindowControlIcon.Kind.RESTORE : WindowControlIcon.Kind.MAXIMIZE,
@@ -391,8 +436,13 @@ final class MonitorWindow extends javax.swing.JFrame {
             maximize.setToolTipText(isMaximized ? "Thu nhỏ kích thước" : "Phóng to cửa sổ");
         }
 
+        /** Cập nhật tiêu đề trang đang hiển thị ở góc trên bên trái của Header. */
         void setPage(String pageTitle) { title.setText(pageTitle); }
 
+        /**
+         * Cập nhật badge trạng thái và đồng hồ "Cập nhật: HH:mm:ss".
+         * Tự chọn màu theo nội dung: đỏ nếu có "lỗi", xanh lá nếu "đang giám sát", vàng cam cho trạng thái chờ.
+         */
         void showStatus(String value, long timestamp) {
             status.setText("●  " + value);
             status.setToolTipText(value);
@@ -407,7 +457,7 @@ final class MonitorWindow extends javax.swing.JFrame {
         }
     }
 
-    /** Biểu tượng điều khiển cửa sổ (thu nhỏ, phóng to, khôi phục, đóng) vẽ bằng Java2D. */
+    /** Biểu tượng điều khiển cửa sổ 12x12 (thu nhỏ, phóng to, khôi phục, đóng) vẽ trực tiếp bằng Java2D. */
     private static final class WindowControlIcon implements Icon {
         enum Kind { MINIMIZE, MAXIMIZE, RESTORE, CLOSE }
 

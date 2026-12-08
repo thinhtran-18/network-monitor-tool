@@ -27,8 +27,12 @@ import javax.swing.JOptionPane;
 import javax.swing.table.DefaultTableModel;
 import javax.swing.filechooser.FileNameExtensionFilter;
 
-/** Màn hình Socket Test điều khiển TCP Server/Client, đo truyền khối + RTT và ghi/xuất nhật ký CSV. */
+/**
+ * Màn hình Socket Test (tab thứ tư) dùng để kiểm thử kết nối TCP theo mô hình Server/Client,
+ * đo tốc độ truyền khối dữ liệu (1 / 8 / 32 / 64 MB) kèm độ trễ RTT, xem nhật ký và ghi/xuất CSV.
+ */
 public final class SocketTestFrame extends MonitorFrame {
+    // Nhãn trạng thái hiển thị trên thẻ tóm tắt phía trên và ở khung cấu hình bên trái
     private final JLabel statusText = UiTheme.label("Chưa kết nối", 20, 46, 220, 30, 19, UiTheme.MUTED, true);
     private final JLabel sidebarStatus = UiTheme.label("●  Chưa kết nối", 20, 362, 320, 28, 11, UiTheme.MUTED, false);
 
@@ -41,6 +45,7 @@ public final class SocketTestFrame extends MonitorFrame {
     private JScrollPane logScroll;
     private String shortStatus = "Chưa kết nối";
     private long statusTimestamp;
+    // Các biến tích lũy tổng byte, tổng thời gian (ns) và RTT lớn nhất qua nhiều lần đo trong cùng 1 phiên kết nối
     private long transferBytes;
     private long transferNanos;
     private double maxRtt;
@@ -49,11 +54,13 @@ public final class SocketTestFrame extends MonitorFrame {
     private JButton stopCsv;
     private JButton measureButton;
     private JLabel measureHint;
+    // Bảng nhật ký chỉ đọc (không cho sửa ô trực tiếp), giữ tối đa 500 dòng gần nhất trên UI
     private final DefaultTableModel model = new DefaultTableModel(
             new String[]{"Thời gian", "Loại", "Nội dung", "Dung lượng", "Tốc độ / RTT"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
     };
 
+    /** Khởi tạo 5 khu vực của màn hình Socket Test: cấu hình, thẻ tóm tắt, nhật ký, đo khối và ghi CSV. */
     SocketTestFrame(MonitorSession session) {
         super(session, "Socket Test", 3, 1440, 900);
         showStatus("TCP · Chờ kết nối", 0);
@@ -64,6 +71,7 @@ public final class SocketTestFrame extends MonitorFrame {
         addCsvControls();
     }
 
+    /** Tạo khung cấu hình chế độ Server/Client, nhập IP/Port, kiểm tra hợp lệ và nút Connect/Disconnect. */
     private void addConfiguration() {
         SurfacePanel config = new SurfacePanel(264, 88, 360, 400);
         config.add(UiTheme.label("Cấu hình kết nối", 20, 20, 300, 28, 17, UiTheme.WHITE, true));
@@ -89,12 +97,14 @@ public final class SocketTestFrame extends MonitorFrame {
         port.setToolTipText("Client và Server phải sử dụng cùng cổng TCP (1–65535)");
         JButton connect = actionButton("Connect", 20, 285, 150, 36, UiTheme.BLUE, Color.WHITE);
         JButton disconnect = actionButton("Disconnect", 186, 285, 154, 36, UiTheme.CARD, new Color(151, 66, 76));
+        // Ở chế độ Server, socket lắng nghe trên máy hiện tại nên khóa ô nhập IP đích
         server.addActionListener(e -> ip.setEnabled(false));
         client.addActionListener(e -> ip.setEnabled(true));
         connect.addActionListener(e -> {
             String host = ip.getText().strip();
             boolean listening = server.isSelected();
             int number;
+            // Kiểm tra Port phải là số nguyên trong khoảng [1..65535] và Client bắt buộc phải nhập IP/host
             try {
                 number = Integer.parseInt(port.getText().strip());
                 if (number < 1 || number > 65535 || (!listening && host.isEmpty())) {
@@ -105,6 +115,7 @@ public final class SocketTestFrame extends MonitorFrame {
                 return;
             }
             resetMeasurements();
+            // Thực thi thao tác mạng trên luồng nền của MonitorSession để tránh treo giao diện Swing
             session.runSocketAction(() -> {
                 if (listening) session.socket.startServer(number);
                 else session.socket.connect(host, number);
@@ -120,11 +131,12 @@ public final class SocketTestFrame extends MonitorFrame {
         addPageComponent(config);
     }
 
+    /** Tạo khung chọn kích thước khối dữ liệu (1 / 8 / 32 / 64 MB) và nút bắt đầu đo tốc độ + RTT. */
     private void addMeasurementControls() {
         SurfacePanel panel = new SurfacePanel(264, 504, 360, 174);
         panel.add(UiTheme.label("Đo truyền khối và RTT", 20, 16, 320, 26, 16, UiTheme.WHITE, true));
         JComboBox<String> size = new JComboBox<>(new String[]{"1 MB", "8 MB", "32 MB", "64 MB"});
-        size.setSelectedIndex(1);
+        size.setSelectedIndex(1); // Mặc định chọn 8 MB cho bài đo cân bằng giữa tốc độ và độ ổn định
         size.setBounds(20, 52, 320, 32);
         size.setBackground(UiTheme.INPUT);
         size.setForeground(UiTheme.WHITE);
@@ -134,6 +146,7 @@ public final class SocketTestFrame extends MonitorFrame {
         measureButton = actionButton("Đo tốc độ + RTT", 20, 94, 320, 34, UiTheme.BLUE, Color.WHITE);
         measureButton.setToolTipText("Client gửi PING rồi truyền khối tới Server; Disconnect để hủy");
         measureButton.addActionListener(e -> {
+            // Quy đổi lựa chọn ComboBox sang số byte thập phân (1 MB = 1_000_000 byte)
             long bytes = new long[]{1_000_000, 8_000_000, 32_000_000, 64_000_000}[size.getSelectedIndex()];
             showMeasurementBusy(true);
             session.measureSocket(bytes);
@@ -145,12 +158,14 @@ public final class SocketTestFrame extends MonitorFrame {
         addPageComponent(panel);
     }
 
+    /** Khóa/mở nút đo và đổi dòng gợi ý khi đang có một phiên truyền khối chạy nền. */
     void showMeasurementBusy(boolean busy) {
         measureButton.setEnabled(!busy);
         measureHint.setText(busy ? "Đang đo đường truyền… Disconnect để hủy"
                 : "Chạy ở Client đã kết nối · Disconnect để hủy");
     }
 
+    /** Tạo khung điều khiển ghi nhật ký CSV trực tiếp (lưu mọi sự kiện mới, không bị giới hạn 500 dòng của bảng). */
     private void addCsvControls() {
         SurfacePanel panel = new SurfacePanel(264, 694, 360, 202);
         panel.add(UiTheme.label("Ghi nhật ký CSV", 20, 16, 320, 26, 16, UiTheme.WHITE, true));
@@ -159,6 +174,7 @@ public final class SocketTestFrame extends MonitorFrame {
         stopCsv.setEnabled(false);
         startCsv.setToolTipText("Ghi mọi sự kiện mới vào tệp CSV, kể cả khi bảng vượt 500 dòng");
         startCsv.addActionListener(e -> {
+            // Chế độ ghi trực tiếp bắt buộc chọn tệp mới (allowOverwrite = false) để tránh mất nhật ký cũ
             Path path = chooseCsv("Chọn tệp CSV mới", "socket-live.csv", false);
             if (path == null) return;
             startCsv.setEnabled(false);
@@ -179,6 +195,10 @@ public final class SocketTestFrame extends MonitorFrame {
         addPageComponent(panel);
     }
 
+    /**
+     * Mở hộp thoại chọn đường dẫn tệp CSV, tự động thêm đuôi {@code .csv} nếu thiếu
+     * và kiểm tra quy tắc ghi đè tùy theo chế độ ({@code allowOverwrite}).
+     */
     private Path chooseCsv(String title, String filename, boolean allowOverwrite) {
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle(title);
@@ -200,6 +220,7 @@ public final class SocketTestFrame extends MonitorFrame {
         return path;
     }
 
+    /** Cập nhật trạng thái nút Bắt đầu/Dừng ghi và dòng trạng thái tệp CSV đang ghi. */
     void showCsvState(boolean recording, String message) {
         startCsv.setEnabled(!recording);
         stopCsv.setEnabled(recording);
@@ -207,16 +228,19 @@ public final class SocketTestFrame extends MonitorFrame {
         csvStatus.setToolTipText(message);
     }
 
+    /** Hiển thị hộp thoại thông báo phản hồi từ luồng xử lý socket. */
     void showSocketMessage(String message) {
         JOptionPane.showMessageDialog(this, message);
     }
 
+    /** Tạo 3 thẻ tóm tắt phía trên bảng nhật ký: Trạng thái, Tốc độ truyền và Độ trễ (RTT). */
     private void addSummaryCards() {
         addPageComponent(summaryCard(640, "Trạng thái", "Chưa kết nối", "--", 0, 240));
         addPageComponent(summaryCard(900, "Tốc độ truyền", "--", "Trung bình -- MB/s", 1, 240));
         addPageComponent(summaryCard(1160, "Độ trễ", "--", "Cao nhất -- ms", 2, 240));
     }
 
+    /** Dựng từng thẻ tóm tắt theo loại {@code type}: 0 = trạng thái, 1 = tốc độ truyền, 2 = độ trễ RTT. */
     private SurfacePanel summaryCard(int x, String title, String value, String footer, int type, int width) {
         SurfacePanel card = new SurfacePanel(x, 88, width, 112);
         card.add(UiTheme.label(title, 20, 18, 210, 20, 12, UiTheme.MUTED, false));
@@ -237,6 +261,7 @@ public final class SocketTestFrame extends MonitorFrame {
         return card;
     }
 
+    /** Tạo khu vực bảng nhật ký truyền dữ liệu kèm nút Xuất CSV, Xóa nhật ký và màn hình trống ban đầu. */
     private void addLogPanel() {
         SurfacePanel log = new SurfacePanel(640, 216, 776, 680);
         log.add(UiTheme.label("Nhật ký truyền dữ liệu", 20, 18, 230, 28, 16, UiTheme.WHITE, true));
@@ -265,6 +290,8 @@ public final class SocketTestFrame extends MonitorFrame {
         table.getColumnModel().getColumn(2).setPreferredWidth(340);
         table.getColumnModel().getColumn(3).setPreferredWidth(80);
         table.getColumnModel().getColumn(4).setPreferredWidth(210);
+
+        // Đặt lớp phủ emptyState lên trên cùng (z-order = 0) khi bảng chưa có bản ghi nào
         emptyState = createEmptyState();
         emptyState.setBounds(140, 295, 496, 120);
         log.add(emptyState);
@@ -279,6 +306,7 @@ public final class SocketTestFrame extends MonitorFrame {
         addPageComponent(log);
     }
 
+    /** Tạo lớp phủ hiển thị biểu tượng hộp thư trống và hướng dẫn khi chưa có sự kiện socket nào. */
     private JPanel createEmptyState() {
         JPanel state = new JPanel(new java.awt.GridBagLayout());
         state.setOpaque(false);
@@ -298,7 +326,10 @@ public final class SocketTestFrame extends MonitorFrame {
         return state;
     }
 
-    /** Cập nhật trạng thái kết nối TCP trên thẻ tóm tắt, thanh bên và thanh tiêu đề. */
+    /**
+     * Cập nhật trạng thái kết nối TCP trên thẻ tóm tắt, khung bên trái và thanh tiêu đề.
+     * Tự động đặt lại số liệu đo cũ khi bắt đầu phiên kết nối mới, ngắt kết nối hoặc gặp lỗi.
+     */
     void showSocketStatus(String status) {
         if (status.startsWith("Đang kết nối") || status.startsWith("Đang khởi động")
                 || status.startsWith("Đã ngắt") || status.startsWith("Lỗi") || status.startsWith("Mất")) {
@@ -319,11 +350,15 @@ public final class SocketTestFrame extends MonitorFrame {
         refreshHeaderStatus();
     }
 
+    /** Đồng bộ trạng thái TCP ngắn gọn lên thanh trạng thái chung ở góc trên màn hình. */
     void refreshHeaderStatus() {
         showStatus("TCP · " + shortStatus, statusTimestamp);
     }
 
-    /** Thêm một sự kiện vào bảng nhật ký (giữ tối đa 500 dòng) và cập nhật thống kê tốc độ / RTT. */
+    /**
+     * Thêm một sự kiện vào bảng nhật ký (giữ tối đa 500 dòng theo kiểu hàng đợi FIFO)
+     * và cập nhật thẻ tốc độ truyền trung bình / độ trễ RTT nếu sự kiện chứa kết quả đo khối.
+     */
     void appendEvent(SocketService.Event event) {
         if (event.type().startsWith("Lỗi")) showMeasurementBusy(false);
         if (model.getRowCount() >= 500) model.removeRow(0);
@@ -345,6 +380,7 @@ public final class SocketTestFrame extends MonitorFrame {
             transferNanos += result.durationNanos();
             transferValue.setText(String.format(Locale.ROOT, "%.2f MB/s", result.megabytesPerSecond()));
             transferValue.setForeground(UiTheme.GREEN);
+            // Đổi (byte / nanosecond) sang MB/s thập phân: (bytes / 1e6) / (nanos / 1e9) = bytes * 1000 / nanos
             double average = transferNanos > 0 ? transferBytes * 1000.0 / transferNanos : 0;
             transferFooter.setText(String.format(Locale.ROOT, "Trung bình %.2f MB/s", average));
             if (result.rttMillis() >= 0) {
@@ -353,6 +389,7 @@ public final class SocketTestFrame extends MonitorFrame {
                 latencyValue.setForeground(UiTheme.GREEN);
                 latencyFooter.setText(String.format(Locale.ROOT, "Cao nhất %.3f ms", maxRtt));
             } else {
+                // Phía Server chỉ nhận khối dữ liệu nên không đo RTT (PING/PONG do Client khởi xướng)
                 latencyValue.setText("--");
                 latencyFooter.setText("RTT hiển thị ở Client");
             }
@@ -361,6 +398,7 @@ public final class SocketTestFrame extends MonitorFrame {
         logScroll.repaint();
     }
 
+    /** Đặt lại các bộ đếm tích lũy và nhãn tốc độ/độ trễ về trạng thái ban đầu khi đổi phiên kết nối. */
     private void resetMeasurements() {
         if (measureButton != null) showMeasurementBusy(false);
         transferBytes = 0;
@@ -375,6 +413,7 @@ public final class SocketTestFrame extends MonitorFrame {
         latencyFooter.setText("Cao nhất -- ms");
     }
 
+    /** Hàm tiện ích tạo nút hành động theo tọa độ cố định và bảng màu giao diện chung. */
     private static JButton actionButton(String text, int x, int y, int w, int h, Color bg, Color fg) {
         JButton b = new JButton(text);
         b.setBounds(x, y, w, h);
@@ -383,6 +422,7 @@ public final class SocketTestFrame extends MonitorFrame {
         return b;
     }
 
+    /** Biểu tượng vector khay trống (48x48) tự vẽ bằng Java 2D cho trạng thái chưa có nhật ký. */
     private static final class InboxIcon implements Icon {
         @Override public int getIconWidth() { return 48; }
         @Override public int getIconHeight() { return 48; }
@@ -404,5 +444,6 @@ public final class SocketTestFrame extends MonitorFrame {
         }
     }
 
+    /** Điểm khởi chạy độc lập mở trực tiếp màn hình Socket Test (tab 3). */
     public static void main(String[] args) { MonitorSession.launch(3); }
 }

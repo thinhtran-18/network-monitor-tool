@@ -21,11 +21,16 @@ import javax.swing.SwingUtilities;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableRowSorter;
 
-/** Màn hình Connections hiển thị bảng kết nối mạng đang hoạt động kèm bộ lọc giao thức, trạng thái và tìm kiếm IP. */
+/**
+ * Màn hình Connections (tab thứ hai) hiển thị bảng các kết nối TCP/UDP đang hoạt động trên máy,
+ * hỗ trợ lọc theo giao thức, trạng thái, tìm kiếm theo IP/Port/PID và nút làm mới thủ công.
+ */
 public final class ConnectionsFrame extends MonitorFrame {
+    // Chuỗi gợi ý hiển thị trong ô tìm kiếm khi người dùng chưa nhập gì
     private static final String SEARCH_PLACEHOLDER = "Tìm theo địa chỉ IP...";
     private final JTable table;
     private final ConnectionTableModel tableModel;
+    // TableRowSorter vừa hỗ trợ sắp xếp cột vừa áp dụng RowFilter mà không làm mất dữ liệu gốc trong model
     private final TableRowSorter<ConnectionTableModel> sorter;
     private final JTextField search = UiTheme.textField(SEARCH_PLACEHOLDER);
     private String protocolFilter = "All";
@@ -36,6 +41,7 @@ public final class ConnectionsFrame extends MonitorFrame {
     private final JLabel countLabel = UiTheme.label("", 0, 0, 170, 34, 12, UiTheme.MUTED, false);
     private JButton refreshButton;
 
+    /** Khởi tạo bảng kết nối, bộ sắp xếp/lọc và thanh công cụ phía trên. */
     ConnectionsFrame(MonitorSession session) {
         super(session, "Connections", 1, 1440, 900);
         tableModel = new ConnectionTableModel();
@@ -45,6 +51,7 @@ public final class ConnectionsFrame extends MonitorFrame {
         addToolbar();
         styleTable();
 
+        // Đặt JTable trong JScrollPane để cuộn mượt khi hệ thống có hàng trăm kết nối
         SurfacePanel tableCard = new SurfacePanel(264, 176, 1152, 700);
         JScrollPane scroll = new JScrollPane(table);
         scroll.setBounds(1, 1, 1150, 698);
@@ -59,15 +66,16 @@ public final class ConnectionsFrame extends MonitorFrame {
     }
 
     /**
-     * Thay thế snapshot kết nối hiện tại. An toàn khi gọi từ luồng nền; toàn bộ cập nhật model và bộ đếm
-     * đều được chuyển về Swing EDT.
+     * Thay thế snapshot kết nối hiện tại (trạng thái không lỗi).
+     * An toàn khi gọi từ luồng nền; toàn bộ cập nhật model và bộ đếm đều được chuyển về Swing EDT.
      */
     public void setConnections(List<ConnectionInfo> connections) {
         setConnections(connections, false, null);
     }
 
     /**
-     * Thay thế snapshot kết nối kèm trạng thái lỗi trên Swing EDT.
+     * Thay thế snapshot kết nối kèm cờ lỗi và thông điệp lỗi trên Swing EDT.
+     * Tạo bản sao bất biến {@code List.copyOf} trước khi đưa vào {@code invokeLater} để tránh tranh chấp dữ liệu.
      */
     public void setConnections(List<ConnectionInfo> rows, boolean error, String errorMessage) {
         List<ConnectionInfo> snapshot = rows == null ? List.of() : List.copyOf(rows);
@@ -82,10 +90,12 @@ public final class ConnectionsFrame extends MonitorFrame {
         else SwingUtilities.invokeLater(update);
     }
 
+    /** Tạo thanh công cụ gồm ô tìm kiếm, nhóm nút lọc giao thức, chọn trạng thái, bộ đếm và nút làm mới. */
     private void addToolbar() {
         SurfacePanel bar = new SurfacePanel(264, 88, 1152, 72);
         search.setBounds(18, 18, 320, 36);
         search.setForeground(UiTheme.MUTED);
+        // Xử lý chữ gợi ý (placeholder): xóa khi bấm vào ô và hiện lại nếu để trống khi rời khỏi ô
         search.addFocusListener(new FocusAdapter() {
             @Override public void focusGained(FocusEvent event) {
                 if (SEARCH_PLACEHOLDER.equals(search.getText())) {
@@ -101,12 +111,15 @@ public final class ConnectionsFrame extends MonitorFrame {
                 }
             }
         });
+        // Lọc bảng ngay lập tức mỗi khi người dùng gõ hoặc xóa ký tự trong ô tìm kiếm
         search.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { applyFilters(); }
             @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { applyFilters(); }
             @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { applyFilters(); }
         });
         bar.add(search);
+
+        // Nhóm nút chọn giao thức (Tất cả / TCP / UDP) dùng ButtonGroup để chỉ chọn 1 nút tại một thời điểm
         String[] protocols = {"All", "TCP", "UDP"};
         ButtonGroup protocolGroup = new ButtonGroup();
         int x = 354;
@@ -121,12 +134,17 @@ public final class ConnectionsFrame extends MonitorFrame {
             bar.add(button);
             x += value.equals("All") ? 82 : 72;
         }
+
+        // Hộp chọn lọc theo trạng thái TCP (ESTABLISHED, LISTEN, TIME_WAIT, CLOSE_WAIT...)
         JComboBox<String> states = new JComboBox<>(new String[]{"Tất cả trạng thái", "ESTABLISHED", "LISTEN", "TIME_WAIT", "CLOSE_WAIT"});
         states.setBounds(604, 18, 200, 36); states.setBackground(UiTheme.INPUT); states.setForeground(UiTheme.WHITE);
         states.setFont(new Font("Segoe UI", Font.PLAIN, 13)); states.setFocusable(false);
         states.addActionListener(e -> { stateFilter = (String) states.getSelectedItem(); applyFilters(); });
         bar.add(states);
+
         countLabel.setBounds(830, 18, 168, 36); bar.add(countLabel);
+
+        // Nút làm mới thủ công: tạm khóa nút khi luồng nền đang quét và mở lại qua callback finishManualRefresh
         refreshButton = new JButton("↻  Làm mới");
         refreshButton.setBounds(1012, 18, 122, 36);
         refreshButton.setFont(new Font("Segoe UI", Font.PLAIN, 12));
@@ -153,7 +171,10 @@ public final class ConnectionsFrame extends MonitorFrame {
         else SwingUtilities.invokeLater(restore);
     }
 
-    /** Áp dụng bộ lọc giao thức, trạng thái và chuỗi tìm kiếm vào {@link TableRowSorter}. */
+    /**
+     * Áp dụng đồng thời 3 điều kiện lọc (giao thức, trạng thái và từ khóa tìm kiếm) lên {@link TableRowSorter},
+     * đồng thời cập nhật nhãn đếm số kết nối đang hiển thị hoặc thông báo lỗi đọc kết nối.
+     */
     private void applyFilters() {
         if (sorter == null) return;
         String text = search.getText().trim();
@@ -163,9 +184,11 @@ public final class ConnectionsFrame extends MonitorFrame {
             @Override public boolean include(Entry<? extends ConnectionTableModel, ? extends Integer> entry) {
                 String protocol = entry.getStringValue(0);
                 String state = entry.getStringValue(5);
+                // Dùng startsWith để "TCP" khớp cả TCPv4/TCPv6 và "UDP" khớp cả UDPv4/UDPv6
                 boolean matchesProtocol = protocolFilter.equals("All") || protocol.startsWith(protocolFilter);
                 boolean matchesState = stateFilter.equals("Tất cả trạng thái") || stateFilter.equals(state);
                 boolean matchesText = query.isEmpty();
+                // Tìm chuỗi con không phân biệt hoa thường trên các cột 1..6 (IP, Port, State, PID)
                 for (int i = 1; !matchesText && i < 7; i++) matchesText = entry.getStringValue(i).toLowerCase().contains(query.toLowerCase());
                 return matchesProtocol && matchesState && matchesText;
             }
@@ -184,6 +207,7 @@ public final class ConnectionsFrame extends MonitorFrame {
         }
     }
 
+    /** Cấu hình giao diện tối cho JTable, màu nền xen kẽ từng dòng, căn lề số và tô màu theo giao thức/trạng thái. */
     private void styleTable() {
         table.setRowHeight(40);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
@@ -198,16 +222,22 @@ public final class ConnectionsFrame extends MonitorFrame {
         table.getTableHeader().setBackground(UiTheme.SIDEBAR); table.getTableHeader().setForeground(UiTheme.MUTED);
         table.getTableHeader().setFont(new Font("Segoe UI", Font.BOLD, 11));
         table.getTableHeader().setReorderingAllowed(false);
+
+        // Renderer tùy chỉnh tô màu theo loại cột và trạng thái kết nối giúp người dùng quét nhanh bằng mắt
         DefaultTableCellRenderer renderer = new DefaultTableCellRenderer() {
             @Override public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
                     boolean focus, int row, int column) {
                 JLabel cell = (JLabel) super.getTableCellRendererComponent(t, value, selected, focus, row, column);
                 cell.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 8));
+                // Tô màu nền xen kẽ chẵn/lẻ (zebra striping) nếu dòng chưa được chọn
                 cell.setBackground(selected ? new Color(34, 53, 82) : (row % 2 == 0 ? UiTheme.CARD : new Color(22, 35, 56)));
                 cell.setForeground(UiTheme.WHITE);
+                // Căn phải các cột số (Local Port, Remote Port, PID) để dễ so sánh
                 if (column == 2 || column == 4 || column == 6) cell.setHorizontalAlignment(JLabel.RIGHT);
                 else cell.setHorizontalAlignment(JLabel.LEFT);
+                // Cột 0 (PROTOCOL): UDP màu xanh ngọc, TCP màu xanh dương
                 if (column == 0) { cell.setFont(new Font("Segoe UI", Font.BOLD, 12)); cell.setForeground(String.valueOf(value).startsWith("UDP") ? UiTheme.TEAL : UiTheme.UPLOAD); }
+                // Cột 5 (STATE): ESTABLISHED xanh lá, LISTEN xanh dương, trạng thái chờ/đóng màu vàng cam
                 if (column == 5) {
                     cell.setFont(new Font("Consolas", Font.BOLD, 11));
                     String state = String.valueOf(value);
@@ -226,5 +256,6 @@ public final class ConnectionsFrame extends MonitorFrame {
         for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
     }
 
+    /** Điểm khởi chạy độc lập mở trực tiếp màn hình Connections (tab 1). */
     public static void main(String[] args) { MonitorSession.launch(1); }
 }

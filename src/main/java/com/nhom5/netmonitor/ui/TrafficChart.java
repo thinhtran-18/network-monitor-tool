@@ -26,13 +26,19 @@ import org.jfree.data.time.Millisecond;
 import org.jfree.data.time.TimeSeries;
 import org.jfree.data.time.TimeSeriesCollection;
 
-/** Biểu đồ đường thời gian thực hiển thị tốc độ Download/Upload và tooltip khi rê chuột. */
+/**
+ * Biểu đồ đường thời gian thực xây dựng trên JFreeChart ({@link ChartPanel}),
+ * hiển thị hai chuỗi Download/Upload bằng đường cong mượt {@link XYSplineRenderer}
+ * kèm đường gióng dọc và tooltip chi tiết khi rê chuột.
+ */
 final class TrafficChart extends ChartPanel {
     private final TimeSeries download = new TimeSeries("Download");
     private final TimeSeries upload = new TimeSeries("Upload");
+    // Bản sao các mẫu hiện có (đã sắp xếp tăng dần theo thời gian) phục vụ tìm nhị phân khi rê chuột
     private List<BandwidthSample> visibleSamples = List.of();
     private boolean hoverDetailsEnabled;
 
+    /** Khởi tạo biểu đồ JFreeChart giao diện tối, cấu hình đường spline mượt và gắn sự kiện rê chuột. */
     TrafficChart(int x, int y, int width, int height) {
         super(ChartFactory.createTimeSeriesChart(null, null, "MB/s",
                 new TimeSeriesCollection(), false, true, false));
@@ -50,18 +56,22 @@ final class TrafficChart extends ChartPanel {
         plot.getDomainAxis().setTickLabelPaint(UiTheme.MUTED);
         plot.getRangeAxis().setTickLabelPaint(UiTheme.MUTED);
         plot.getRangeAxis().setLabelPaint(UiTheme.MUTED);
+
+        // Dùng XYSplineRenderer với độ chính xác 8 điểm nội suy để đường biểu đồ cong mượt hơn đường gấp khúc
         XYSplineRenderer renderer = new XYSplineRenderer(8, XYSplineRenderer.FillType.NONE);
         renderer.setSeriesPaint(0, UiTheme.TEAL);
         renderer.setSeriesPaint(1, UiTheme.UPLOAD);
         renderer.setSeriesStroke(0, new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         renderer.setSeriesStroke(1, new BasicStroke(2.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         plot.setRenderer(renderer);
+
+        // Cấu hình đường gióng dọc (domain crosshair) bám theo mẫu gần con trỏ chuột nhất
         plot.setDomainCrosshairPaint(new Color(UiTheme.MUTED.getRed(), UiTheme.MUTED.getGreen(),
                 UiTheme.MUTED.getBlue(), 125));
         plot.setDomainCrosshairStroke(new BasicStroke(1f));
         plot.setDomainCrosshairLockedOnData(false);
         plot.setDomainCrosshairVisible(false);
-        setMouseZoomable(false);
+        setMouseZoomable(false); // Tắt kéo chuột phóng to để tránh làm lệch khung thời gian cố định
         setToolTipText(""); // Đăng ký biểu đồ với TooltipManager của Swing để hiện chi tiết khi rê chuột.
         addMouseMotionListener(new MouseMotionAdapter() {
             @Override public void mouseMoved(MouseEvent event) { updateHover(event); }
@@ -77,12 +87,17 @@ final class TrafficChart extends ChartPanel {
         });
     }
 
-    /** Cập nhật chuỗi dữ liệu hiển thị trong khoảng thời gian {@code duration} (ms). */
+    /** Cập nhật chuỗi dữ liệu hiển thị trong khoảng thời gian cố định {@code duration} (ms). */
     void showSamples(List<BandwidthSample> history, long duration) {
         showSamples(history, duration, false);
     }
 
-    /** Cập nhật dữ liệu biểu đồ; nếu {@code expandUntilFull} bật thì co trục X theo mẫu đầu tiên khi chưa đủ cửa sổ. */
+    /**
+     * Cập nhật dữ liệu biểu đồ theo cửa sổ {@code duration} (ms).
+     * Nếu {@code expandUntilFull} bật, trục X sẽ bắt đầu từ mẫu đầu tiên khi lịch sử chưa đủ cửa sổ
+     * để biểu đồ giãn đầy màn hình ngay từ những giây đầu; đồng thời tắt thông báo tạm thời
+     * ({@code setNotify(false)}) để chỉ vẽ lại 1 lần sau khi nạp xong toàn bộ mẫu.
+     */
     void showSamples(List<BandwidthSample> history, long duration, boolean expandUntilFull) {
         long end = history.isEmpty() ? System.currentTimeMillis() : history.get(history.size() - 1).timestampMillis();
         long start = end - duration;
@@ -90,6 +105,7 @@ final class TrafficChart extends ChartPanel {
             start = Math.max(start, history.get(0).timestampMillis());
         }
         visibleSamples = List.copyOf(history);
+        // Tắt notify trong lúc nạp hàng loạt điểm để tránh JFreeChart vẽ lại sau mỗi điểm
         download.setNotify(false);
         upload.setNotify(false);
         download.clear();
@@ -102,6 +118,7 @@ final class TrafficChart extends ChartPanel {
         }
         download.setNotify(true);
         upload.setNotify(true);
+        // Đảm bảo miền trục X luôn hợp lệ (start < end) kể cả khi chỉ có 0 hoặc 1 mẫu
         if (start >= end) start = end - Math.max(1_000L, duration);
         getChart().getXYPlot().getDomainAxis().setRange(start, end);
     }
@@ -111,7 +128,7 @@ final class TrafficChart extends ChartPanel {
         hoverDetailsEnabled = true;
     }
 
-    /** Tô vùng mờ dưới đường Download/Upload cho biểu đồ Dashboard. */
+    /** Chuyển {@link XYSplineRenderer} sang chế độ tô vùng mờ dưới đường Download/Upload (dùng cho Dashboard). */
     void enableAreaFill() {
         XYSplineRenderer renderer = (XYSplineRenderer) getChart().getXYPlot().getRenderer();
         renderer.setFillType(XYSplineRenderer.FillType.TO_ZERO);
@@ -121,6 +138,7 @@ final class TrafficChart extends ChartPanel {
                 UiTheme.UPLOAD.getBlue(), 34));
     }
 
+    /** Tùy biến hộp {@link JToolTip} theo giao diện tối đồng bộ với ứng dụng. */
     @Override public JToolTip createToolTip() {
         JToolTip tip = super.createToolTip();
         tip.setBackground(UiTheme.INPUT);
@@ -131,6 +149,7 @@ final class TrafficChart extends ChartPanel {
         return tip;
     }
 
+    /** Tạo nội dung tooltip HTML hiển thị mốc giờ {@code HH:mm:ss} và tốc độ Download/Upload tại mẫu gần con trỏ nhất. */
     @Override public String getToolTipText(MouseEvent event) {
         if (!hoverDetailsEnabled || visibleSamples.isEmpty()) return null;
         BandwidthSample sample = sampleAt(event);
@@ -145,6 +164,7 @@ final class TrafficChart extends ChartPanel {
                 + rate(sample.sentBytesPerSec()) + "</b></div></html>";
     }
 
+    /** Di chuyển đường gióng dọc đến mẫu gần vị trí chuột và cập nhật tooltip; ẩn đi nếu chuột ra ngoài vùng dữ liệu. */
     private void updateHover(MouseEvent event) {
         if (!hoverDetailsEnabled) return;
         BandwidthSample sample = sampleAt(event);
@@ -159,15 +179,20 @@ final class TrafficChart extends ChartPanel {
         setToolTipText(getToolTipText(event));
     }
 
-    /** Tìm nhị phân mẫu gần vị trí con trỏ chuột nhất trên trục thời gian. */
+    /**
+     * Quy đổi tọa độ pixel của chuột sang mốc thời gian trên trục X, rồi dùng tìm kiếm nhị phân
+     * ({@code O(log n)}) trên {@code visibleSamples} để tìm mẫu có thời điểm gần con trỏ nhất.
+     */
     private BandwidthSample sampleAt(MouseEvent event) {
         if (visibleSamples.isEmpty()) return null;
+        // Chuyển tọa độ màn hình sang hệ tọa độ Java2D của JFreeChart và kiểm tra chuột có nằm trong vùng vẽ hay không
         Point2D point = translateScreenToJava2D(new Point(event.getX(), event.getY()));
         Rectangle2D dataArea = getChartRenderingInfo().getPlotInfo().getDataArea();
         if (dataArea == null || !dataArea.contains(point)) return null;
         XYPlot plot = getChart().getXYPlot();
         double targetTime = plot.getDomainAxis().java2DToValue(point.getX(), dataArea,
                 plot.getDomainAxisEdge());
+        // Tìm vị trí đầu tiên có timestamp >= targetTime bằng tìm kiếm nhị phân
         int low = 0;
         int high = visibleSamples.size() - 1;
         while (low < high) {
@@ -175,17 +200,18 @@ final class TrafficChart extends ChartPanel {
             if (visibleSamples.get(mid).timestampMillis() < targetTime) low = mid + 1;
             else high = mid;
         }
+        // So sánh với phần tử liền trước (low - 1) để chọn mẫu có khoảng cách thời gian nhỏ hơn
         if (low > 0 && Math.abs(visibleSamples.get(low - 1).timestampMillis() - targetTime)
                 <= Math.abs(visibleSamples.get(low).timestampMillis() - targetTime)) low--;
         return visibleSamples.get(low);
     }
 
-    /** Định dạng tốc độ băng thông theo đơn vị MB/s. */
+    /** Định dạng tốc độ băng thông (byte/giây) sang đơn vị thập phân {@code MB/s} (3 chữ số sau dấu phẩy). */
     static String rate(double bytesPerSecond) {
         return String.format(Locale.ROOT, "%.3f MB/s", bytesPerSecond / 1_000_000);
     }
 
-    /** Định dạng dung lượng tích lũy theo B, KB, MB hoặc GB để lưu lượng nhỏ không bị làm tròn thành 0.00 MB. */
+    /** Định dạng dung lượng tích lũy theo đơn vị phù hợp (B, KB, MB, GB) để lưu lượng nhỏ không bị làm tròn thành 0.00 MB. */
     static String volume(long bytes) {
         if (bytes < 1_000L) {
             return bytes + " B";
