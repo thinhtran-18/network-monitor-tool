@@ -122,7 +122,7 @@ network-monitor-tool/
     │   │   └── package-info.java                   # Mô tả package `network`
     │   │
     │   └── ui/                                     # Giao diện desktop Java Swing + JFreeChart
-    │       ├── MonitorWindow.java                  # Cửa sổ JFrame duy nhất (sidebar, header, thu nhỏ/thu phóng/đóng, kéo thả)
+    │       ├── MonitorWindow.java                  # Cửa sổ JFrame duy nhất (sidebar + icon vector, header, thu nhỏ/thu phóng/đóng, kéo thả)
     │       ├── MonitorFrame.java                   # Lớp cha JPanel cho 4 trang, hỗ trợ co giãn responsive theo chiều rộng
     │       ├── MonitorSession.java                 # Điều phối trung tâm giữa monitor, Socket, CSV và 4 màn hình trên EDT
     │       ├── DashboardFrame.java                 # Màn hình chính: tốc độ, tổng phiên, biểu đồ 60s, chọn nhiều card & card xem
@@ -131,9 +131,7 @@ network-monitor-tool/
     │       ├── StatisticsFrame.java                # Thống kê theo phiên (1/5/15 phút), top IP/port & xuất CSV theo card
     │       ├── SocketTestFrame.java                # Màn hình cấu hình Server/Client, đo khối 1–64 MB + RTT, ghi/xuất CSV
     │       ├── TrafficChart.java                   # Biểu đồ JFreeChart spline tô nền kèm crosshair & tooltip chi tiết
-    │       ├── SurfacePanel.java                   # Panel bo góc nền tối tái sử dụng cho các thẻ giao diện
-    │       ├── SidebarIcon.java                    # Icon vector Java2D cho thanh điều hướng bên trái
-    │       ├── UiTheme.java                        # Bảng màu dark theme và helper dùng chung (label, button, textField, trạng thái)
+    │       ├── UiTheme.java                        # Bảng màu dark theme, thẻ bo góc `SurfacePanel` và helper dùng chung (label, button, textField, trạng thái)
     │       └── package-info.java                   # Mô tả package `ui`
     │
     └── test/java/com/nhom5/netmonitor/             # Bộ kiểm thử tự động JUnit 5 (`mvn clean test`)

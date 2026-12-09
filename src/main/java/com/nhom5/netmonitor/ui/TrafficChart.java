@@ -131,6 +131,7 @@ final class TrafficChart extends ChartPanel {
     /** Chuyển {@link XYSplineRenderer} sang chế độ tô vùng mờ dưới đường Download/Upload (dùng cho Dashboard). */
     void enableAreaFill() {
         XYSplineRenderer renderer = (XYSplineRenderer) getChart().getXYPlot().getRenderer();
+        // FillType.TO_ZERO tô kín vùng từ đường cong spline xuống trục 0 với độ trong suốt (alpha = 42 / 34).
         renderer.setFillType(XYSplineRenderer.FillType.TO_ZERO);
         renderer.setSeriesFillPaint(0, new Color(UiTheme.TEAL.getRed(), UiTheme.TEAL.getGreen(),
                 UiTheme.TEAL.getBlue(), 42));
@@ -192,15 +193,16 @@ final class TrafficChart extends ChartPanel {
         XYPlot plot = getChart().getXYPlot();
         double targetTime = plot.getDomainAxis().java2DToValue(point.getX(), dataArea,
                 plot.getDomainAxisEdge());
-        // Tìm vị trí đầu tiên có timestamp >= targetTime bằng tìm kiếm nhị phân
+        // Tìm vị trí đầu tiên có timestamp >= targetTime bằng tìm kiếm nhị phân (O(log n)).
         int low = 0;
         int high = visibleSamples.size() - 1;
         while (low < high) {
+            // Dịch bit >>> 1 tương đương (low + high) / 2 nhưng an toàn không tràn số nguyên.
             int mid = (low + high) >>> 1;
             if (visibleSamples.get(mid).timestampMillis() < targetTime) low = mid + 1;
             else high = mid;
         }
-        // So sánh với phần tử liền trước (low - 1) để chọn mẫu có khoảng cách thời gian nhỏ hơn
+        // Vì low là phần tử đầu tiên >= targetTime, cần so sánh thêm với phần tử liền trước (low - 1) để chọn mẫu gần chuột nhất.
         if (low > 0 && Math.abs(visibleSamples.get(low - 1).timestampMillis() - targetTime)
                 <= Math.abs(visibleSamples.get(low).timestampMillis() - targetTime)) low--;
         return visibleSamples.get(low);

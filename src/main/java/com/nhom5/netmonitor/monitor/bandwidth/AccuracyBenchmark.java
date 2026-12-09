@@ -118,18 +118,22 @@ public final class AccuracyBenchmark {
                 if (!card.displayName().contains(cardFilter)) {
                     continue;
                 }
+                // Ưu tiên 1: khớp từ khóa tên card VÀ là card vật lý đang bật -> trả về ngay
                 if (isPhysical) {
                     return card;
                 }
+                // Ưu tiên 2: khớp từ khóa nhưng là card ảo/filter -> giữ làm phương án dự phòng
                 if (fallbackMatch == null) {
                     fallbackMatch = card;
                 }
             } else if (chosen == null && card.speedBitsPerSec() > 0 && isPhysical) {
+                // Ưu tiên 3 (khi không truyền filter): chọn card vật lý đầu tiên đang bật và có tốc độ danh định > 0
                 chosen = card;
             }
         }
         if (chosen != null) return chosen;
         if (fallbackMatch != null) return fallbackMatch;
+        // Ưu tiên 4 (phương án cuối): trả về card đầu tiên nếu không có card nào thỏa các tiêu chí trên
         return cards.isEmpty() ? null : cards.get(0);
     }
 
@@ -140,19 +144,25 @@ public final class AccuracyBenchmark {
                                  BandwidthHistory.Stats stats, BandwidthMonitor.InterfaceInfo card)
             throws IOException {
         try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(path, StandardCharsets.UTF_8))) {
+            // Dòng chú thích mở đầu (tiền tố '#') ghi thông tin card và tốc độ danh định để dễ đối chiếu
             w.println("# AccuracyBenchmark — Card: " + card.displayName()
                     + " | Speed: " + formatSpeed(card.speedBitsPerSec()));
+            // Dòng tiêu đề 8 cột chuẩn CSV
             w.println("timestamp_ms,time,interface,recv_bytes_per_sec,sent_bytes_per_sec,"
                     + "total_recv,total_sent,usage_percent");
             for (BandwidthSample s : samples) {
+                // Bắt buộc dùng Locale.ROOT để số thập phân luôn dùng dấu chấm ('.'), tránh lỗi tách cột CSV
+                // trên máy cài Locale Việt Nam/Châu Âu (vốn dùng dấu phẩy ',')
                 w.printf(Locale.ROOT, "%d,%s,%s,%.2f,%.2f,%d,%d,%s%n",
                         s.timestampMillis(), formatTime(s.timestampMillis()), s.interfaceId(),
                         s.recvBytesPerSec(), s.sentBytesPerSec(),
                         s.totalBytesRecv(), s.totalBytesSent(),
+                        // Để trống cột usage_percent nếu tốc độ danh định = 0 (không tính được %)
                         s.usagePercent().isPresent()
                                 ? String.format(Locale.ROOT, "%.4f", s.usagePercent().getAsDouble())
                                 : "");
             }
+            // Phần chân file (tiền tố '#') tóm tắt thống kê toàn phiên để đối chiếu trực tiếp với Task Manager
             w.println();
             w.println("# Session stats");
             w.printf("# Samples: %d, Duration: %.1f s%n", stats.sampleCount(), stats.durationMillis() / 1000.0);
@@ -170,11 +180,15 @@ public final class AccuracyBenchmark {
      */
     private static boolean isPhysicalActiveAdapter(BandwidthMonitor.InterfaceInfo card) {
         String lower = card.displayName().toLowerCase(Locale.ROOT);
+        // Trên Windows, OSHI trả về nhiều lớp lọc/adapter ảo (WFP Filter, QoS Packet Scheduler,
+        // WAN Miniport, Virtual Adapter...) không tương ứng với card vật lý trong Task Manager -> loại bỏ theo tên
         if (lower.contains("virtual") || lower.contains("filter")
                 || lower.contains("miniport") || lower.contains("qos") || lower.contains("scheduler")) {
             return false;
         }
         try {
+            // Đối chiếu lại qua java.net.NetworkInterface để chắc chắn card đang hoạt động (isUp)
+            // và không phải giao diện nội bộ loopback (127.0.0.1 / ::1)
             NetworkInterface ni = NetworkInterface.getByName(card.id());
             return ni != null && ni.isUp() && !ni.isLoopback();
         } catch (SocketException e) {

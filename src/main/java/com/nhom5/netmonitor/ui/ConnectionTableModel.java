@@ -35,9 +35,11 @@ public final class ConnectionTableModel extends AbstractTableModel {
      * {@link #fireTableDataChanged()} sang Event Dispatch Thread (EDT) để tránh lỗi vẽ bảng Swing.
      */
     public void setRows(List<ConnectionInfo> newRows) {
+        // Chụp bản sao bất biến ngay tại luồng gọi để tránh danh sách gốc bị sửa trong lúc chờ EDT thực thi.
         List<ConnectionInfo> snapshot = List.copyOf(Objects.requireNonNull(newRows, "newRows"));
         Runnable update = () -> {
             rows = snapshot;
+            // Báo cho JTable và TableRowSorter vẽ lại toàn bộ dữ liệu mới trên EDT.
             fireTableDataChanged();
         };
         if (SwingUtilities.isEventDispatchThread()) update.run();

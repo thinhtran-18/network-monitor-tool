@@ -4,6 +4,7 @@ import com.nhom5.netmonitor.core.BandwidthSample;
 import com.nhom5.netmonitor.core.ConnectionInfo;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor.InterfaceInfo;
 import com.nhom5.netmonitor.ui.MonitorSession.BandwidthCardState;
+import com.nhom5.netmonitor.ui.UiTheme.SurfacePanel;
 import java.awt.Color;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -189,12 +190,15 @@ public final class StatisticsFrame extends MonitorFrame {
      * sau đó chuẩn hóa độ dài thanh {@link JProgressBar} theo phần tử đứng đầu (100%).
      */
     private void updateBreakdown() {
+        // Chỉ đếm các kết nối đã có cổng đích hợp lệ (loại socket đang LISTEN có remotePort == 0).
         Map<String, Long> counts = connections.stream()
                 .filter(row -> row.remotePort() > 0)
                 .collect(Collectors.groupingBy(row -> groupByPort
                         ? Integer.toString(row.remotePort()) : row.remoteAddress(), Collectors.counting()));
+        // Sắp xếp giảm dần theo số kết nối; nếu bằng nhau thì sắp theo tên IP/Port tăng dần để thứ tự ổn định.
         var top = counts.entrySet().stream().sorted(Map.Entry.<String, Long>comparingByValue()
                 .reversed().thenComparing(Map.Entry.comparingByKey())).limit(breakdown.length).toList();
+        // Lấy giá trị lớn nhất làm mốc 100% để co tỷ lệ các thanh JProgressBar còn lại.
         long largest = top.isEmpty() ? 1 : top.get(0).getValue();
         for (int i = 0; i < breakdown.length; i++) {
             bars[i].setVisible(i < top.size());
@@ -239,7 +243,7 @@ public final class StatisticsFrame extends MonitorFrame {
                 "Xuất CSV", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
 
         String defaultCardName = exportCard.displayName();
-        // Ghi tệp trong SwingWorker để tác vụ I/O đĩa không chặn Event Dispatch Thread
+        // Ghi tệp trong SwingWorker: doInBackground() chạy trên luồng nền để không đơ UI, done() tự quay lại EDT báo kết quả.
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws IOException {
                 try (var writer = Files.newBufferedWriter(target, StandardCharsets.UTF_8)) {
@@ -260,6 +264,7 @@ public final class StatisticsFrame extends MonitorFrame {
             /** Chạy lại trên EDT sau khi ghi xong để hiển thị thông báo thành công hoặc chi tiết lỗi. */
             @Override protected void done() {
                 try {
+                    // Gọi get() để nhận lại ngoại lệ IOException (nếu có) phát sinh trong doInBackground().
                     get();
                     JOptionPane.showMessageDialog(StatisticsFrame.this, "Đã lưu " + target);
                 } catch (InterruptedException e) {

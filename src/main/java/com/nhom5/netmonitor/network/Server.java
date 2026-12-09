@@ -33,6 +33,8 @@ public final class Server {
     public static void main(String[] args) throws Exception {
         if (args.length > 2) throw new IllegalArgumentException("Server [port] [newCsvPath]");
         int port = args.length > 0 ? Integer.parseInt(args[0]) : 5000;
+        // ready: đồng bộ chờ server bind cổng thành công (tối đa 10s);
+        // stopped: giữ luồng main sống cho đến khi nhận Ctrl+C hoặc lỗi server nghiêm trọng.
         var ready = new CompletableFuture<Void>();
         var stopped = new CountDownLatch(1);
         var csvFailure = new AtomicReference<IOException>();
@@ -46,7 +48,8 @@ public final class Server {
                  }
              }, event -> {
                  System.out.println(event.type() + " · " + event.message());
-                 // Dùng chung appendSafe để lỗi ghi CSV không văng ngoại lệ làm gián đoạn SocketService.
+                 // Dùng chung Agent.appendSafe để tách lỗi ghi CSV khỏi callback của SocketService:
+                 // lỗi đĩa không làm văng ngoại lệ cắt ngang luồng mạng, mà được lưu vào csvFailure để báo lúc thoát.
                  Agent.appendSafe(csv, event, csvFailure);
              })) {
             // Đăng ký shutdown hook để đóng SocketService và mở khóa main() gọn gàng khi nhấn Ctrl+C.

@@ -97,6 +97,7 @@ abstract class MonitorFrame extends JPanel {
     @Override
     public void doLayout() {
         if (!responsiveReady || getWidth() <= 0) return;
+        // Chỉ thu nhỏ khi cửa sổ hẹp hơn chiều rộng thiết kế chuẩn (scale <= 1.0), không phóng to quá 100%.
         double scale = Math.min(1.0, getWidth() / (double) logicalWidth);
         if (scale <= 0) return;
         applyScale(this, scale);

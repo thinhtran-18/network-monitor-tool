@@ -27,7 +27,11 @@ final class SocketProtocol {
     /** Giới hạn tối đa cho một dòng JSON điều khiển (không tính ký tự {@code '\n'}). */
     static final int MAX_RECORD_BYTES = 8192;
 
-    /** Bộ phân tích/tuần tự hóa Gson ở chế độ nghiêm ngặt để từ chối JSON sai cú pháp hoặc dư dữ liệu. */
+    /**
+     * Bộ phân tích/tuần tự hóa Gson ở chế độ {@link Strictness#STRICT}.
+     * Mặc định Gson ở chế độ lenient sẽ chấp nhận JSON thiếu ngoặc kép, có comment hoặc có ký tự rác
+     * nối sau dấu {@code '}'}; bật {@code STRICT} giúp từ chối mọi bản tin sai chuẩn RFC 8259.
+     */
     private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
 
     /**
@@ -69,8 +73,8 @@ final class SocketProtocol {
     static Message decode(byte[] bytes) {
         String text;
         try {
-            // Dùng CharsetDecoder với CodingErrorAction.REPORT để từ chối chuỗi byte UTF-8 hỏng
-            // thay vì âm thầm thay thế bằng ký tự thay thế (U+FFFD).
+            // Không dùng new String(bytes, UTF_8) vì nó âm thầm thay byte lỗi bằng ký tự thay thế U+FFFD.
+            // CharsetDecoder với CodingErrorAction.REPORT sẽ ném CharacterCodingException ngay khi gặp UTF-8 hỏng.
             text = StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -131,8 +135,9 @@ final class SocketProtocol {
                 return "TRANSFER".equals(type.getAsString());
             }
         } catch (RuntimeException ignored) {
-            // Header lỗi cú pháp JSON vẫn có thể kéo theo phần thân nhị phân ngay phía sau.
+            // Header lỗi cú pháp JSON (hoặc bị cắt dở) vẫn có thể kéo theo phần thân nhị phân ngay sau '\n'.
         }
+        // Fallback kiểm tra chuỗi thô để thà đóng nhầm kết nối lỗi còn hơn đọc nhầm dữ liệu nhị phân thành JSON.
         return text.contains("TRANSFER");
     }
 
@@ -161,6 +166,8 @@ final class SocketProtocol {
         JsonElement value = field(object, name);
         if (!value.getAsJsonPrimitive().isNumber()) throw new IllegalArgumentException("Cần số nguyên " + name);
         try {
+            // Không dùng value.getAsLong() vì Gson có thể cắt phần thập phân (1.5 -> 1) hoặc làm tròn sai.
+            // BigDecimal.longValueExact() bắt buộc giá trị phải là số nguyên đúng tuyệt đối trong miền long.
             return new BigDecimal(value.getAsString()).longValueExact();
         } catch (ArithmeticException | NumberFormatException invalid) {
             throw new IllegalArgumentException("Số nguyên không hợp lệ: " + name);

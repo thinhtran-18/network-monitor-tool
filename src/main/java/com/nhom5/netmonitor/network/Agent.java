@@ -56,12 +56,14 @@ public final class Agent {
             monitor.start();
             try {
                 for (int i = 0; i < repetitions; i++) {
+                    // BandwidthMonitor chạy song song mỗi giây và gọi service.send(METRICS), tạm đặt channel.busy = true.
+                    // Khi đó service.measure(bytes) trả về false để tránh ghi đan xen lên cùng TCP stream;
+                    // vòng lặp này chờ tối đa 5 giây (ngủ 20ms mỗi lượt) cho đến khi gói METRICS ghi xong và nhả kênh.
                     long availableUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (!service.measure(bytes)) {
                         if (!service.isConnected() || System.nanoTime() >= availableUntil) {
                             throw new IllegalStateException("Không thể bắt đầu phép đo: mất kết nối hoặc đang bận");
                         }
-                        // Một lần ghi METRICS ngắn có thể đang giữ kênh bận giữa các lượt đo, chờ ngắn để thử lại.
                         Thread.sleep(20);
                     }
                     SocketService.TransferResult result = results.poll(40, TimeUnit.SECONDS);
@@ -84,15 +86,17 @@ public final class Agent {
     }
 
     /**
-     * Xử lý sự kiện từ {@link SocketService}: đưa kết quả đo vào hàng đợi trước rồi mới ghi CSV.
+     * Xử lý sự kiện từ {@link SocketService}: đưa kết quả đo vào hàng đợi {@code results} TRƯỚC rồi mới ghi CSV.
      *
-     * <p>Tách biệt việc đưa kết quả vào {@code results} khỏi thao tác ghi CSV giúp lỗi đĩa hoặc tệp
-     * CSV đóng không làm mất hoặc gây timeout cho luồng chờ kết quả đo.
+     * <p>Thứ tự này (bản vá N1) đảm bảo luồng chính đang chờ {@code results.poll(40, SECONDS)} luôn nhận
+     * được kết quả ngay khi phép đo mạng xong, không bị mất kết quả hay timeout giả nếu thao tác ghi CSV
+     * phía sau gặp lỗi đĩa hoặc tệp đã đóng.
      */
     static void handleEvent(SocketCsvLog csv, SocketService.Event event,
                             BlockingQueue<SocketService.TransferResult> results,
                             AtomicReference<IOException> csvFailure) {
         System.out.println(event.type() + " · " + event.message());
+        // Phải offer kết quả vào hàng đợi trước khi gọi appendSafe (N1 fix) để lỗi CSV không làm treo luồng đo.
         if (event.result() != null && results != null) {
             results.offer(event.result());
         }
@@ -102,7 +106,8 @@ public final class Agent {
     /**
      * Ghi sự kiện vào {@link SocketCsvLog} mà không ném ngoại lệ ra khỏi callback của {@link SocketService}.
      *
-     * <p>Lỗi I/O đầu tiên được lưu lại vào {@code csvFailure} để báo cáo sau khi kết thúc phiên.
+     * <p>Lỗi I/O đầu tiên được ghi nhận bằng {@code compareAndSet(null, failure)} để không spam cảnh báo
+     * liên tục nhưng vẫn báo lỗi cho tiến trình chính sau khi phiên kết thúc.
      */
     static void appendSafe(SocketCsvLog csv, SocketService.Event event,
                            AtomicReference<IOException> csvFailure) {

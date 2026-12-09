@@ -43,6 +43,7 @@ public final class MultiCardTracker {
      * @param sample mẫu băng thông cần lưu
      */
     public synchronized void accept(BandwidthSample sample) {
+        // Khởi tạo lười (lazy): chỉ tạo BandwidthHistory khi card đó có mẫu đầu tiên gửi về
         histories.computeIfAbsent(sample.interfaceId(), id -> new BandwidthHistory(maxSamplesPerCard))
                 .add(sample);
     }
@@ -63,6 +64,7 @@ public final class MultiCardTracker {
      * @return tập mã card đang có trong tracker
      */
     public synchronized Set<String> trackedCards() {
+        // Trả về bản sao bất biến để bên gọi (ví dụ UI trên EDT) duyệt an toàn, không bị ConcurrentModificationException
         return Set.copyOf(histories.keySet());
     }
 

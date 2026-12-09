@@ -533,9 +533,11 @@ final class MonitorSession {
      * 2) Đẩy sự kiện lên EDT để lưu vào bộ đệm 500 dòng và hiển thị trên bảng nhật ký Socket Test.
      */
     private void acceptSocketEvent(SocketService.Event event) {
+        // Giữ khóa csvDispatchLock để đảm bảo việc kiểm tra cờ closed/csvRequested và gửi tác vụ vào csvWorker diễn ra nguyên tử.
         synchronized (csvDispatchLock) {
             if (closed) return;
             if (csvRequested) {
+                // Lưu lại số thế hệ phiên ghi hiện tại để bỏ qua lỗi đến muộn nếu người dùng đã dừng/mở phiên CSV mới.
                 long generation = csvGeneration;
                 csvWorker.execute(() -> {
                     if (csvLog == null) return;
@@ -547,6 +549,7 @@ final class MonitorSession {
                 });
             }
         }
+        // Chuyển sự kiện lên Swing EDT để cập nhật hàng đợi 500 dòng và bảng UI an toàn đa luồng.
         onEdt(() -> {
             if (socketEvents.size() >= 500) socketEvents.removeFirst();
             socketEvents.addLast(event);
@@ -698,6 +701,7 @@ final class MonitorSession {
      * tác vụ đóng tệp CSV cuối cùng được xếp vào {@link #csvWorker} rồi gọi {@code shutdown()} để giải phóng luồng non-daemon này.
      */
     void close() {
+        // Khóa csvDispatchLock để chặn mọi sự kiện gửi thêm vào csvWorker sau khi đặt closed = true.
         synchronized (csvDispatchLock) {
             if (closed) return;
             closed = true;
@@ -709,6 +713,7 @@ final class MonitorSession {
                     System.err.println("Lỗi đóng nhật ký CSV: " + failure.getMessage());
                 }
             });
+            // Kết thúc luồng non-daemon csvWorker sau khi tác vụ đóng tệp CSV cuối cùng chạy xong.
             csvWorker.shutdown();
         }
         if (window != null) window.dispose();

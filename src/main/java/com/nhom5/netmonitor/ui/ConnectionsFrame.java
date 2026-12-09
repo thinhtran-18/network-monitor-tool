@@ -1,6 +1,7 @@
 package com.nhom5.netmonitor.ui;
 
 import com.nhom5.netmonitor.core.ConnectionInfo;
+import com.nhom5.netmonitor.ui.UiTheme.SurfacePanel;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
@@ -44,6 +45,7 @@ public final class ConnectionsFrame extends MonitorFrame {
     /** Khởi tạo bảng kết nối, bộ sắp xếp/lọc và thanh công cụ phía trên. */
     ConnectionsFrame(MonitorSession session) {
         super(session, "Connections", 1, 1440, 900);
+        // Bảng hiển thị dữ liệu qua ConnectionTableModel; TableRowSorter chịu trách nhiệm sắp xếp cột và lọc dòng.
         tableModel = new ConnectionTableModel();
         table = new JTable(tableModel);
         sorter = new TableRowSorter<>(tableModel);
@@ -86,6 +88,7 @@ public final class ConnectionsFrame extends MonitorFrame {
             tableModel.setRows(snapshot);
             applyFilters();
         };
+        // Chuyển việc cập nhật model + bộ lọc về EDT nếu được gọi từ luồng quét nền.
         if (SwingUtilities.isEventDispatchThread()) update.run();
         else SwingUtilities.invokeLater(update);
     }
@@ -180,6 +183,7 @@ public final class ConnectionsFrame extends MonitorFrame {
         String text = search.getText().trim();
         if (SEARCH_PLACEHOLDER.equals(text)) text = "";
         final String query = text;
+        // RowFilter được TableRowSorter gọi cho từng dòng trong model; trả về true nếu dòng thỏa cả 3 tiêu chí.
         sorter.setRowFilter(new RowFilter<>() {
             @Override public boolean include(Entry<? extends ConnectionTableModel, ? extends Integer> entry) {
                 String protocol = entry.getStringValue(0);
