@@ -3,6 +3,7 @@ package com.nhom5.netmonitor.ui;
 import com.nhom5.netmonitor.core.BandwidthSample;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor.InterfaceInfo;
 import com.nhom5.netmonitor.ui.MonitorSession.BandwidthCardState;
+import com.nhom5.netmonitor.ui.UiTheme.SurfacePanel;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
@@ -190,6 +191,7 @@ public final class DashboardFrame extends MonitorFrame {
         /** Tự vẽ thanh tiến trình bo tròn ở cạnh dưới thẻ tương ứng với {@code percent}. */
         @Override protected void paintComponent(Graphics g) {
             super.paintComponent(g);
+            // Vẽ thanh nền cố định rộng 236px, sau đó vẽ phần tiến trình màu xanh tỷ lệ theo % băng thông.
             g.setColor(EDGE);
             g.fillRoundRect(20, 94, 236, 8, 8, 8);
             g.setColor(BLUE);

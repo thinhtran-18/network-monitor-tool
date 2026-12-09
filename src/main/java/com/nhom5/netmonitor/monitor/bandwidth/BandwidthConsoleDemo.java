@@ -35,7 +35,9 @@ public final class BandwidthConsoleDemo {
                     nif.getName(), nif.getDisplayName(), nif.getSpeed(), nif.getBytesRecv(), nif.getBytesSent());
         }
 
-        // 2. Đối chiếu với danh sách NetworkInterface chuẩn của Java
+        // 2. Đối chiếu với java.net.NetworkInterface chuẩn của JDK:
+        //    OSHI trên Windows liệt kê cả các lớp lọc/card ảo (WFP, QoS, Miniport...), nên đối chiếu thêm
+        //    isUp() và isLoopback() từ JDK giúp nhận diện nhanh đâu là card mạng vật lý đang hoạt động.
         System.out.println("== java.net.NetworkInterface (đối chiếu) ==");
         for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
             System.out.printf("%s | %s | up=%b | loopback=%b%n",
@@ -46,8 +48,10 @@ public final class BandwidthConsoleDemo {
         BandwidthMonitor monitor = new BandwidthMonitor(1000);
         Set<String> ids = new HashSet<>();
         if (args.length > 1) {
+            // Nếu có truyền tên/mã card qua tham số dòng lệnh thì chỉ theo dõi các card đó
             ids.addAll(List.of(args).subList(1, args.length));
         } else {
+            // Không truyền -> theo dõi toàn bộ card do OSHI cung cấp
             monitor.listInterfaces().forEach(i -> ids.add(i.id()));
         }
         monitor.selectInterfaces(ids);

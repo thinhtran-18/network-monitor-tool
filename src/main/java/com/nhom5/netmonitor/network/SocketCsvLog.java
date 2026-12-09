@@ -36,6 +36,9 @@ public final class SocketCsvLog implements AutoCloseable {
     }
 
     private SocketCsvLog(Path path, boolean overwrite) throws IOException {
+        // Khi ghi phiên đo mới (overwrite = false), dùng CREATE_NEW (thao tác nguyên tử ở mức OS):
+        // nếu tệp đã tồn tại sẽ ném FileAlreadyExistsException ngay, tránh vô tình ghi đè log cũ.
+        // Chỉ chế độ export() snapshot từ UI mới truyền overwrite = true sau khi người dùng xác nhận.
         writer = overwrite
                 ? Files.newBufferedWriter(path, StandardCharsets.UTF_8,
                         StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)
@@ -43,6 +46,7 @@ public final class SocketCsvLog implements AutoCloseable {
         try {
             writer.write(HEADER);
             writer.write("\r\n");
+            // Đẩy dòng tiêu đề xuống đĩa ngay để tệp luôn có cấu trúc CSV hợp lệ dù chưa có sự kiện nào.
             writer.flush();
         } catch (IOException failure) {
             writer.close();
@@ -83,6 +87,8 @@ public final class SocketCsvLog implements AutoCloseable {
             writer.write(escape(cells[i]));
         }
         writer.write("\r\n");
+        // Flush sau mỗi dòng vì BufferedWriter mặc định gom dữ liệu trong RAM; đẩy ngay xuống đĩa
+        // giúp bảo toàn toàn bộ các mẫu đã đo nếu tiến trình bị Ctrl+C hoặc dừng đột ngột.
         writer.flush();
     }
 
@@ -112,8 +118,10 @@ public final class SocketCsvLog implements AutoCloseable {
      */
     private static String escape(String value) {
         if (value == null) return "\"\"";
-        // Chống CSV formula injection: chuỗi nhận từ mạng bắt đầu bằng =, +, -, @ (kể cả sau
-        // khoảng trắng đầu dòng) được thêm dấu nháy đơn để Excel/Calc coi là văn bản thuần.
+        // Chống CSV Formula Injection: nếu mở tệp bằng Excel/LibreOffice Calc, ô bắt đầu bằng
+        // =, +, -, @ (kể cả sau khoảng trắng đầu dòng như " =cmd|...") có thể bị hiểu là công thức.
+        // Thêm tiền tố dấu nháy đơn (') ép bảng tính coi ô là văn bản thuần; sau đó bọc dấu ngoặc kép
+        // và nhân đôi mọi dấu '"' bên trong theo đúng chuẩn RFC 4180.
         String stripped = value.stripLeading();
         if (!stripped.isEmpty() && "=+-@".indexOf(stripped.charAt(0)) >= 0) {
             value = "'" + value;

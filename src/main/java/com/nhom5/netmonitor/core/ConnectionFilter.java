@@ -40,9 +40,11 @@ public record ConnectionFilter(String ip, Integer port) {
      * @return {@code true} nếu khớp cả IP và cổng
      */
     public boolean matches(ConnectionInfo row) {
+        // So khớp chuỗi con (partial match) trên cả địa chỉ local và remote; rỗng nghĩa là không lọc IP
         boolean ipMatches = ip.isEmpty()
                 || row.localAddress().toLowerCase(Locale.ROOT).contains(ip)
                 || row.remoteAddress().toLowerCase(Locale.ROOT).contains(ip);
+        // So khớp chính xác số cổng ở đầu local hoặc remote; null nghĩa là không lọc cổng
         boolean portMatches = port == null
                 || row.localPort() == port || row.remotePort() == port;
         return ipMatches && portMatches;

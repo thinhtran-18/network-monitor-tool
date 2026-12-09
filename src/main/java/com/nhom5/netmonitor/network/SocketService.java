@@ -73,9 +73,11 @@ public final class SocketService implements AutoCloseable {
     private boolean closed;
 
     /**
-     * Bộ đếm thế hệ (generation counter): tăng mỗi khi gọi {@link #stop()}.
-     * Giúp các luồng nền cũ từ lần chạy trước tự nhận biết đã hết hiệu lực và không ghi đè trạng thái
-     * hoặc phát sự kiện làm nhiễu kết nối mới.
+     * Bộ đếm thế hệ (generation counter): tăng mỗi khi gọi {@link #stop()} (bao gồm cả đầu
+     * {@link #startServer(int)} và {@link #connect(String, int)}).
+     * Mọi luồng nền đều chụp lại {@code run = generation} lúc bắt đầu và chỉ cập nhật {@code server}/{@code agent}
+     * hoặc phát {@code status}/{@code log} khi {@link #isCurrent(long)} còn đúng — nhờ đó luồng cũ thoát chậm
+     * từ phiên trước không bao giờ ghi đè trạng thái hay bắn lỗi làm nhiễu phiên mới.
      */
     private long generation;
 
@@ -99,14 +101,21 @@ public final class SocketService implements AutoCloseable {
         }
     }
 
-    /** Đại diện một kênh TCP đang mở kèm bộ đệm và bảng chờ phản hồi theo mã yêu cầu. */
+    /** Đại diện một kênh TCP đang mở kèm bộ đệm và trạng thái riêng của từng kết nối. */
     private static final class Channel implements Closeable {
         final Socket socket;
         final BufferedInputStream input;
         final BufferedOutputStream output;
-        /** Ánh xạ mã yêu cầu (UUID) tới Future chờ bản tin {@code PONG} hoặc {@code ACK} tương ứng. */
+        /**
+         * Ánh xạ mã yêu cầu (UUID) tới Future chờ bản tin {@code PONG} hoặc {@code ACK} tương ứng.
+         * Dùng {@link ConcurrentHashMap} vì luồng {@code measure()} đăng ký yêu cầu trong khi luồng
+         * {@code read()} gỡ và hoàn tất Future đồng thời khi gói phản hồi từ server tới.
+         */
         final ConcurrentHashMap<String, CompletableFuture<SocketProtocol.Message>> pending = new ConcurrentHashMap<>();
-        // Được truy cập dưới khóa monitor của SocketService; tác vụ ghi cũ không xóa nhầm trạng thái kết nối mới.
+        // Hai cờ trạng thái đặt trên từng Channel (truy cập dưới khóa monitor của SocketService)
+        // thay vì đặt trên SocketService, để tác vụ ghi của kết nối cũ khi dọn dẹp không xóa nhầm trạng thái kết nối mới:
+        // - busy: luồng output đang có tác vụ send(METRICS) hoặc measure() chiếm giữ, tránh đan xen byte trên cùng TCP stream.
+        // - measuring: đang chạy phép đo PING/TRANSFER (dùng cho UI hiển thị trạng thái và khóa nút đo).
         boolean busy;
         boolean measuring;
 
@@ -313,12 +322,16 @@ public final class SocketService implements AutoCloseable {
     /**
      * Đọc một dòng JSON hoàn chỉnh từ kênh.
      *
-     * <p>Kết nối rỗi có thể chờ vô hạn ở byte đầu tiên; nhưng một khi đã nhận byte đầu của header,
-     * phần còn lại của dòng phải kết thúc trong vòng 10 giây để chống treo luồng do header dở dang.
+     * <p>Không đặt {@code Socket.setSoTimeout()} cố định vì kết nối TCP ở trạng thái rỗi (idle, giữa
+     * các lần gửi METRICS hoặc chờ lệnh đo) cần được phép chờ vô hạn ở byte đầu tiên ({@code first}).
+     * Chỉ khi đã nhận byte đầu của header ({@code first != -1}), watchdog 10 giây mới được bật để bắt
+     * buộc phần còn lại của dòng phải kết thúc bằng {@code '\n'}, tránh treo luồng do header gửi dở dang.
      */
     private byte[] readLine(Channel channel) throws IOException {
+        // Chờ vô hạn ở byte đầu tiên: -1 nghĩa là đầu dây bên kia đã đóng kết nối bình thường (EOF).
         int first = channel.input.read();
         if (first == -1) return null;
+        // Đã có byte mở đầu dòng -> bật giới hạn 10 giây để đọc nốt tới '\n', xong thì hủy ngay trong finally.
         ScheduledFuture<?> deadline = deadline(channel, 10);
         try {
             return SocketProtocol.readLine(channel.input, first);
@@ -335,10 +348,14 @@ public final class SocketService implements AutoCloseable {
             byte[] block = new byte[IO_BUFFER_BYTES];
             long remaining = message.payloadBytes();
             while (remaining > 0) {
+                // TCP là luồng byte liên tục (không có ranh giới gói tin): luôn giới hạn độ dài đọc bằng
+                // Math.min(block.length, remaining) để chỉ đọc ĐÚNG payloadBytes byte nhị phân, tuyệt đối
+                // không đọc lấn sang byte đầu của dòng JSON tiếp theo nằm ngay phía sau trong BufferedInputStream.
                 int count = channel.input.read(block, 0, (int) Math.min(block.length, remaining));
                 if (count == -1) throw new EOFException("Khối dữ liệu chưa đủ số byte khai báo");
                 remaining -= count;
             }
+            // Dùng Math.max(1, ...) để tránh chia cho 0 khi tính MB/s trên loopback siêu nhanh.
             long elapsed = Math.max(1, System.nanoTime() - start);
             writeReply(channel, SocketProtocol.ack(message.id(), message.payloadBytes(), elapsed));
             publishEvent(run, new Event(
@@ -435,7 +452,8 @@ public final class SocketService implements AutoCloseable {
         String id = UUID.randomUUID().toString();
         TransferResult completed = null;
         try {
-            // Pha 1: Gửi PING mang UUID và đợi PONG cùng mã để tính RTT (mili-giây) bằng nanoTime().
+            // Pha 1 (đo RTT): dùng đồng hồ đơn điệu System.nanoTime() (không bị ảnh hưởng nếu giờ hệ thống nhảy).
+            // Đăng ký Future vào channel.pending TRƯỚC khi gửi PING để tránh race condition khi PONG về quá nhanh.
             CompletableFuture<SocketProtocol.Message> pong = new CompletableFuture<>();
             channel.pending.put(id, pong);
             long pingStart = System.nanoTime();
@@ -444,7 +462,9 @@ public final class SocketService implements AutoCloseable {
             if (!"PONG".equals(response.type())) throw new IOException("Phản hồi PING không hợp lệ");
             double rtt = (System.nanoTime() - pingStart) / 1_000_000.0;
 
-            // Pha 2: Gửi header TRANSFER rồi stream khối byte nhị phân và đợi ACK xác nhận đã nhận đủ.
+            // Pha 2 (đo goodput MB/s): đăng ký Future chờ ACK trước, gửi header TRANSFER rồi stream đúng payloadBytes
+            // byte từ mảng TRANSFER_BLOCK cố định. Bấm giờ từ lúc bắt đầu ghi payload đến khi nhận được ACK xác nhận
+            // server đã đọc đủ toàn bộ khối dữ liệu.
             CompletableFuture<SocketProtocol.Message> ack = new CompletableFuture<>();
             channel.pending.put(id, ack);
             writeReply(channel, SocketProtocol.transfer(id, payloadBytes));
@@ -479,7 +499,10 @@ public final class SocketService implements AutoCloseable {
         }
     }
 
-    /** Tính tốc độ MB/s (10^6 byte/giây = bytes * 1000 / nanos) và tạo bản ghi {@link TransferResult}. */
+    /**
+     * Tính tốc độ goodput theo đơn vị MB/s thập phân (10^6 byte/giây):
+     * {@code (bytes / 1_000_000.0) / (nanos / 1_000_000_000.0) == bytes * 1000.0 / nanos}.
+     */
     private static TransferResult result(String id, long bytes, long nanos, double rtt) {
         return new TransferResult(id, bytes, nanos, bytes * 1000.0 / nanos, rtt);
     }
@@ -518,7 +541,15 @@ public final class SocketService implements AutoCloseable {
         }
     }
 
-    // Đặt lịch hẹn giờ và tắt executor dùng chung monitor của SocketService để close() không xung đột với deadline mới.
+    /**
+     * Watchdog giới hạn thời gian cho các thao tác I/O socket đang chặn (read/write).
+     *
+     * <p>Java blocking {@link Socket} không tự ngắt khi gọi {@code Thread.interrupt()}, nên watchdog sẽ
+     * gọi {@link #closeQuietly(Closeable)} để đóng socket khi quá hạn — buộc lệnh I/O đang treo ném
+     * {@link IOException} và đánh thức mọi Future đang chờ trong {@code channel.pending}.
+     * Dùng chung khóa {@code synchronized} của {@code SocketService} để {@link #close()} không tắt
+     * executor {@code deadlines} cùng lúc có deadline mới được đặt lịch.
+     */
     private synchronized ScheduledFuture<?> deadline(Channel channel, int seconds) {
         if (closed) {
             closeQuietly(channel);

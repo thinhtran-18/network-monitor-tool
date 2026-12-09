@@ -104,13 +104,17 @@ public final class BandwidthHistory {
         if (sessionFirstTimestamp < 0) {
             sessionFirstTimestamp = sample.timestampMillis();
         }
-        // Cộng dồn delta dương giữa hai mẫu liên tiếp (tránh âm khi counter hệ thống bị reset)
+        // Cộng dồn delta dương giữa hai mẫu liên tiếp thay vì lấy (mẫu_cuối - mẫu_đầu):
+        // nếu counter OS bị reset về 0 (do ngắt/bật lại card hoặc tràn bộ đếm), hiệu last - first sẽ bị âm
+        // hoặc mất dữ liệu cũ; cộng từng bước Math.max(0, ...) giúp bảo toàn tổng byte đã đo trước lúc reset.
         if (lastSample != null) {
             sessionTotalRecv += Math.max(0, sample.totalBytesRecv() - lastSample.totalBytesRecv());
             sessionTotalSent += Math.max(0, sample.totalBytesSent() - lastSample.totalBytesSent());
         }
         lastSample = sample;
-        // Giới hạn kích thước ring buffer để tránh tràn bộ nhớ khi chạy lâu dài
+        // Ring buffer (ArrayDeque) chỉ giữ tối đa maxSamples mẫu gần nhất cho biểu đồ để cố định bộ nhớ RAM.
+        // Việc loại bỏ mẫu cũ ở đầu hàng đợi (removeFirst) KHÔNG ảnh hưởng đến sessionStats() vì các biến
+        // thống kê toàn phiên (session*) đã được tích lũy độc lập ở phía trên.
         if (samples.size() >= maxSamples) {
             samples.removeFirst();
         }
@@ -135,9 +139,12 @@ public final class BandwidthHistory {
      */
     public synchronized List<BandwidthSample> snapshot(long durationMillis) {
         if (samples.isEmpty()) return List.of();
+        // Tính mốc sàn (cutoff) lùi durationMillis từ mẫu mới nhất (thay vì dùng giờ hiện tại)
+        // để cửa sổ luôn nhất quán với dữ liệu đã thu và không phụ thuộc đồng hồ khi chạy unit test.
         long cutoff = samples.getLast().timestampMillis() - durationMillis;
         List<BandwidthSample> result = new ArrayList<>();
         for (BandwidthSample s : samples) {
+            // Chỉ giữ các mẫu có timestamp nằm trong [cutoff, latest]
             if (s.timestampMillis() >= cutoff) {
                 result.add(s);
             }

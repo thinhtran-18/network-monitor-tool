@@ -45,8 +45,12 @@ public final class BandwidthMonitor {
 
     private final Supplier<List<NetworkIF>> interfaceProvider;
     private final long intervalMillis;
+    // Dùng CopyOnWriteArrayList/Set vì thread nền duyệt đọc rất thường xuyên (mỗi giây),
+    // còn UI chỉ thêm/xóa listener hoặc đổi card rất ít -> an toàn đa luồng, không cần lock khi duyệt
+    // và tránh ConcurrentModificationException.
     private final List<BandwidthListener> listeners = new CopyOnWriteArrayList<>();
     private final Set<String> selected = new CopyOnWriteArraySet<>();
+    // volatile đảm bảo các thread khác nhau thấy ngay trạng thái worker mới nhất khi start()/stop()
     private volatile Thread worker;
 
     /** Khởi tạo monitor với chu kỳ mặc định 1000 ms (1 giây). */
@@ -95,6 +99,9 @@ public final class BandwidthMonitor {
      */
     public void selectInterfaces(Set<String> interfaceIds) {
         Objects.requireNonNull(interfaceIds, "interfaceIds");
+        // Dùng retainAll + addAll thay vì clear() + addAll():
+        // nếu clear() trước, thread nền có thể đọc trúng lúc tập rỗng và xóa nhầm baseline của
+        // những card vẫn tiếp tục được chọn (làm mất 1 nhịp đo). Cách này giữ nguyên card không đổi.
         selected.retainAll(interfaceIds);
         selected.addAll(interfaceIds);
     }
@@ -194,20 +201,24 @@ public final class BandwidthMonitor {
                 baselines.remove(id);
                 continue;
             }
-            // Gọi OSHI updateAttributes() để làm mới bộ đếm từ hệ điều hành
+            // Bắt buộc gọi OSHI updateAttributes() trước khi đọc getBytesRecv()/getBytesSent():
+            // OSHI cache số liệu từ lúc lấy danh sách card, chỉ khi gọi hàm này mới đọc lại counter mới từ OS.
             if (!nif.updateAttributes()) {
-                // Nếu đọc thất bại, xóa mốc cũ để khi khôi phục không bị vọt tốc độ (spike)
+                // Nếu card tạm không đọc được: xóa baseline cũ để tránh bị vọt tốc độ (spike) khi card hồi phục,
+                // đồng thời báo lỗi qua onBandwidthError; ở chu kỳ sau khi đọc lại được sẽ tự lập baseline mới.
                 baselines.remove(id);
                 notifyError(id, new IllegalStateException("Không đọc được số liệu card mạng"));
                 continue;
             }
             long recv = nif.getBytesRecv();
             long sent = nif.getBytesSent();
-            // Dùng System.nanoTime() (đồng hồ đơn điệu) để không bị sai lệch nếu giờ hệ thống thay đổi
+            // Dùng System.nanoTime() (đồng hồ đơn điệu / monotonic) để đo khoảng thời gian elapsedMillis,
+            // tránh sai số hoặc thời gian âm nếu đồng hồ hệ thống (NTP / người dùng) bị chỉnh trong lúc chạy.
             long now = System.nanoTime();
             Baseline prev = baselines.put(id, new Baseline(recv, sent, now));
             if (prev == null) {
-                // Mẫu đầu tiên chỉ lưu mốc baseline, chưa đủ 2 điểm để tính tốc độ
+                // Mẫu đầu tiên (hoặc mẫu đầu sau khi phục hồi lỗi) chỉ thiết lập mốc baseline,
+                // vì cần ít nhất 2 mốc đo liên tiếp mới tính được tốc độ (Δbytes / Δt).
                 continue;
             }
             long elapsedMillis = (now - prev.nanoTime()) / 1_000_000L;
@@ -218,6 +229,7 @@ public final class BandwidthMonitor {
                 continue;
             }
             long speed = nif.getSpeed();
+            // Dùng System.currentTimeMillis() (giờ thực / wall-clock) làm nhãn thời gian hiển thị trên biểu đồ & CSV
             BandwidthSample sample = new BandwidthSample(id, nif.getDisplayName(), System.currentTimeMillis(),
                     recv, sent, recvRate, sentRate, speed,
                     BandwidthCalculator.usagePercent(recvRate, sentRate, speed),
@@ -227,7 +239,8 @@ public final class BandwidthMonitor {
                 l.onBandwidthSample(sample);
             }
         }
-        // Kiểm tra các card đang chọn nhưng không còn xuất hiện trong danh sách phần cứng
+        // Kiểm tra các card đang chọn nhưng biến mất khỏi danh sách phần cứng (ví dụ: rút USB Wi-Fi/mạng):
+        // xóa baseline và phát onBandwidthError; nếu sau đó cắm lại, vòng lặp kế tiếp tự lập baseline mới để phục hồi.
         for (String id : selected) {
             if (!present.contains(id)) {
                 baselines.remove(id);

@@ -56,11 +56,14 @@ public final class ConnectionMonitor implements AutoCloseable {
      */
     public List<ConnectionInfo> scan(ConnectionFilter filter) {
         Objects.requireNonNull(filter, "filter");
+        // Gọi OSHI getInternetProtocolStats() để đọc bảng kết nối TCP/UDP từ nhân hệ điều hành (tương tự netstat -ano)
         InternetProtocolStats stats = operatingSystem.getInternetProtocolStats();
         List<ConnectionInfo> rows = new ArrayList<>();
         for (InternetProtocolStats.IPConnection connection : stats.getConnections()) {
+            // Chuẩn hóa loại giao thức từ OSHI ("tcp4", "tcp6", "udp4", "udp6") sang chữ hoa
             String protocol = connection.getType().toUpperCase(Locale.ROOT);
-            // UDP là giao thức không kết nối (connectionless) nên không có trạng thái như TCP
+            // TCP có vòng đời trạng thái (ESTABLISHED, LISTEN, TIME_WAIT...), còn UDP là giao thức
+            // không kết nối (connectionless) nên không có state -> quy ước hiển thị "N/A"
             String state = protocol.startsWith("UDP")
                     ? "N/A" : connection.getState() == null ? "UNKNOWN" : connection.getState().name();
             ConnectionInfo row = new ConnectionInfo(protocol,
@@ -70,6 +73,7 @@ public final class ConnectionMonitor implements AutoCloseable {
             if (filter.matches(row)) rows.add(row);
         }
         rows.sort(CONNECTION_ORDER);
+        // Trả về danh sách bất biến (immutable snapshot) để an toàn khi truyền sang luồng UI
         return List.copyOf(rows);
     }
 
@@ -106,7 +110,10 @@ public final class ConnectionMonitor implements AutoCloseable {
             return thread;
         });
 
-        // Dùng scheduleWithFixedDelay để đảm bảo lần quét sau chỉ chạy sau khi lần trước đã xong + nghỉ intervalMillis
+        // Dùng scheduleWithFixedDelay thay vì scheduleAtFixedRate:
+        // nếu lần quét OS mất nhiều thời gian (máy có nhiều socket), scheduleAtFixedRate sẽ dồn lịch chạy
+        // liên tiếp không nghỉ gây quá tải CPU; còn scheduleWithFixedDelay luôn chờ lần quét trước xong hẳn
+        // rồi mới nghỉ đủ intervalMillis trước khi quét lượt tiếp theo.
         executor.scheduleWithFixedDelay(() -> {
             try {
                 listener.accept(scan(filter));
@@ -136,8 +143,11 @@ public final class ConnectionMonitor implements AutoCloseable {
      * Chuyển mảng byte địa chỉ IP (4 byte IPv4 hoặc 16 byte IPv6) từ OSHI thành chuỗi IP dễ đọc.
      */
     private static String address(byte[] bytes) {
+        // Mảng byte rỗng/null từ OSHI biểu thị socket lắng nghe mọi địa chỉ (wildcard) hoặc chưa kết nối
         if (bytes == null || bytes.length == 0) return "*";
         try {
+            // InetAddress.getByAddress chuyển trực tiếp mảng byte thô (4 byte IPv4 hoặc 16 byte IPv6)
+            // sang chuỗi IP dạng số bằng getHostAddress(), KHÔNG thực hiện truy vấn DNS ngược (tránh treo/chậm)
             return InetAddress.getByAddress(bytes).getHostAddress();
         } catch (UnknownHostException exception) {
             return "UNKNOWN";

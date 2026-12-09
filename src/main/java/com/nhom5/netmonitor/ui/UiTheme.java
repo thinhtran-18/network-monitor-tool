@@ -3,17 +3,22 @@ package com.nhom5.netmonitor.ui;
 import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Font;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.plaf.basic.BasicToggleButtonUI;
 
 /**
- * Bảng màu (Dark Theme) và các hàm tiện ích tạo/định kiểu thành phần Swing dùng chung cho toàn bộ NetMonitor.
+ * Bảng màu (Dark Theme), thành phần thẻ bo góc ({@link SurfacePanel}) và các hàm tiện ích
+ * tạo/định kiểu thành phần Swing dùng chung cho toàn bộ NetMonitor.
  * <p>
- * Tập trung toàn bộ hằng số màu và logic tạo nút/nhãn tại một chỗ giúp giao diện 4 màn hình đồng nhất
+ * Tập trung toàn bộ hằng số màu, thẻ nền và logic tạo nút/nhãn tại một chỗ giúp giao diện 4 màn hình đồng nhất
  * và dễ chỉnh sửa khi cần đổi phong cách.
  */
 final class UiTheme {
@@ -162,5 +167,34 @@ final class UiTheme {
 
         // Mục lọc chưa chọn dùng chữ mờ; khi di chuột hoặc đang chọn sẽ làm sáng để dễ đọc.
         button.setForeground(toggle && !selected && !hovered ? MUTED : foreground);
+    }
+
+    /**
+     * Thẻ nền tối bo góc (card) dùng chung để gom nhóm nội dung trên các màn hình NetMonitor.
+     * <p>
+     * Panel đặt {@code setOpaque(false)} để 4 góc ngoài đường bo tròn trong suốt,
+     * giúp hiện đúng màu nền phía sau mà không bị viền vuông thừa.
+     */
+    static class SurfacePanel extends JPanel {
+        /** Tạo thẻ bo góc dùng bố cục tọa độ tuyệt đối ({@code null} layout) tại vị trí chỉ định. */
+        SurfacePanel(int x, int y, int width, int height) {
+            setLayout(null);
+            setBounds(x, y, width, height);
+            setOpaque(false);
+        }
+
+        /** Vẽ nền thẻ bo tròn 10px kèm viền mảnh, sau đó để Swing vẽ tiếp các thành phần con bên trên. */
+        @Override protected void paintComponent(Graphics graphics) {
+            // Tạo bản sao Graphics2D để bật khử răng cưa mà không ảnh hưởng ngữ cảnh vẽ của component khác.
+            Graphics2D g = (Graphics2D) graphics.create();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            // Trừ 1px ở chiều rộng và chiều cao để nét viền phải/dưới nằm trọn trong khung, không bị cắt.
+            g.setColor(CARD);
+            g.fillRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+            g.setColor(EDGE);
+            g.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+            g.dispose();
+            super.paintComponent(graphics);
+        }
     }
 }

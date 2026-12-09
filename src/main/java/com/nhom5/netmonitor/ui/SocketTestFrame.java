@@ -1,6 +1,7 @@
 package com.nhom5.netmonitor.ui;
 
 import com.nhom5.netmonitor.network.SocketService;
+import com.nhom5.netmonitor.ui.UiTheme.SurfacePanel;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.BasicStroke;
@@ -376,11 +377,13 @@ public final class SocketTestFrame extends MonitorFrame {
         emptyState.setVisible(false);
         if (result != null) {
             showMeasurementBusy(false);
+            // Cộng dồn tổng byte và tổng thời gian (nanosecond) của mọi lần đo trong phiên để tính tốc độ trung bình chuẩn theo thời gian.
             transferBytes += result.payloadBytes();
             transferNanos += result.durationNanos();
             transferValue.setText(String.format(Locale.ROOT, "%.2f MB/s", result.megabytesPerSecond()));
             transferValue.setForeground(UiTheme.GREEN);
-            // Đổi (byte / nanosecond) sang MB/s thập phân: (bytes / 1e6) / (nanos / 1e9) = bytes * 1000 / nanos
+            // Đổi (byte / nanosecond) sang MB/s thập phân (1 MB = 10^6 byte, 1 s = 10^9 ns):
+            // (bytes / 10^6) / (nanos / 10^9) = bytes * 1000.0 / nanos
             double average = transferNanos > 0 ? transferBytes * 1000.0 / transferNanos : 0;
             transferFooter.setText(String.format(Locale.ROOT, "Trung bình %.2f MB/s", average));
             if (result.rttMillis() >= 0) {
