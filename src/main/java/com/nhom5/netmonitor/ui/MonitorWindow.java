@@ -140,6 +140,11 @@ final class MonitorWindow extends javax.swing.JFrame {
         if (!isVisible()) setVisible(true);
     }
 
+    /** Cập nhật bộ đếm cảnh báo chưa đọc trên thanh điều hướng Sidebar. */
+    void updateAlertBadge(int unreadCount) {
+        sidebar.setAlertBadge(unreadCount);
+    }
+
     /** Cập nhật nhãn trạng thái và mốc thời gian mới nhất lên thanh Header. */
     void showStatus(MonitorFrame page, String status, long timestamp) {
         if (pageDeck.getComponentCount() == 0) return;
@@ -208,16 +213,23 @@ final class MonitorWindow extends javax.swing.JFrame {
             top.add(brand);
             top.add(Box.createVerticalStrut(26));
 
-            // Danh sách 4 nút chuyển màn hình tương ứng với chỉ số trang 0..3 trong MonitorSession.
+            // Danh sách 7 nút chuyển màn hình tương ứng với chỉ số trang 0..6 trong MonitorSession.
             JPanel navigation = new JPanel();
             navigation.setOpaque(false);
             navigation.setLayout(new BoxLayout(navigation, BoxLayout.Y_AXIS));
             navigation.setBorder(new EmptyBorder(0, 16, 0, 16));
             navigation.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-            String[] names = {"Dashboard", "Connections", "Statistics", "Socket Test"};
-            SidebarIcon.Kind[] icons = {SidebarIcon.Kind.DASHBOARD, SidebarIcon.Kind.CONNECTIONS,
-                SidebarIcon.Kind.STATISTICS, SidebarIcon.Kind.SOCKET};
+            String[] names = {
+                    "Dashboard", "Connections", "Statistics", "Socket Test",
+                    "Alerts", "Central Hub", "Packet Inspector"
+            };
+            SidebarIcon.Kind[] icons = {
+                    SidebarIcon.Kind.DASHBOARD, SidebarIcon.Kind.CONNECTIONS,
+                    SidebarIcon.Kind.STATISTICS, SidebarIcon.Kind.SOCKET,
+                    SidebarIcon.Kind.ALERTS, SidebarIcon.Kind.CENTRAL,
+                    SidebarIcon.Kind.PACKETS
+            };
             for (int i = 0; i < names.length; i++) {
                 final int index = i;
                 NavButton button = new NavButton(names[i], icons[i]);
@@ -230,7 +242,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             top.add(navigation);
             add(top, BorderLayout.NORTH);
 
-            JLabel version = new JLabel("v1.0.0");
+            JLabel version = new JLabel("v2.0.0 · Nâng cao");
             version.setForeground(UiTheme.MUTED);
             version.setFont(new Font("Segoe UI", Font.PLAIN, 12));
             version.setBorder(new EmptyBorder(0, 20, 20, 0));
@@ -241,6 +253,13 @@ final class MonitorWindow extends javax.swing.JFrame {
         /** Đánh dấu sáng nút tương ứng với trang đang mở và tắt sáng các nút còn lại. */
         void select(int index) {
             for (int i = 0; i < buttons.size(); i++) buttons.get(i).setActive(i == index);
+        }
+
+        /** Hiển thị số lượng cảnh báo chưa đọc ngay trên nút Alerts của Sidebar. */
+        void setAlertBadge(int unreadCount) {
+            if (buttons.size() > 4) {
+                buttons.get(4).setText(unreadCount > 0 ? "Alerts (" + unreadCount + ")" : "Alerts");
+            }
         }
     }
 
@@ -510,8 +529,8 @@ final class MonitorWindow extends javax.swing.JFrame {
      * và dễ dàng đổi màu linh hoạt theo trạng thái đang chọn / chưa chọn của nút.
      */
     private static final class SidebarIcon implements Icon {
-        /** 4 loại biểu tượng tương ứng với 4 màn hình chức năng của ứng dụng. */
-        enum Kind { DASHBOARD, CONNECTIONS, STATISTICS, SOCKET }
+        /** 7 loại biểu tượng tương ứng với 7 màn hình chức năng của ứng dụng. */
+        enum Kind { DASHBOARD, CONNECTIONS, STATISTICS, SOCKET, ALERTS, CENTRAL, PACKETS }
 
         private final Kind kind;
         private final Color color;
@@ -539,6 +558,9 @@ final class MonitorWindow extends javax.swing.JFrame {
                 case CONNECTIONS -> drawConnections(g);
                 case STATISTICS -> drawStatistics(g);
                 case SOCKET -> drawSocket(g);
+                case ALERTS -> drawAlerts(g);
+                case CENTRAL -> drawCentral(g);
+                case PACKETS -> drawPackets(g);
             }
             // Giải phóng bản sao ngữ cảnh đồ họa ngay sau khi vẽ xong.
             g.dispose();
@@ -570,6 +592,27 @@ final class MonitorWindow extends javax.swing.JFrame {
         private static void drawSocket(Graphics2D g) {
             g.drawLine(4, 8, 19, 8); g.drawLine(15, 4, 19, 8); g.drawLine(15, 12, 19, 8);
             g.drawLine(20, 16, 5, 16); g.drawLine(9, 12, 5, 16); g.drawLine(9, 20, 5, 16);
+        }
+
+        /** Vẽ biểu tượng Alerts dạng tam giác cảnh báo có dấu chấm than ở giữa. */
+        private static void drawAlerts(Graphics2D g) {
+            g.drawPolygon(new int[]{12, 3, 21}, new int[]{4, 20, 20}, 3);
+            g.drawLine(12, 10, 12, 14);
+            g.drawLine(12, 17, 12, 17);
+        }
+
+        /** Vẽ biểu tượng Central Hub dạng các tầng máy chủ nối tập trung. */
+        private static void drawCentral(Graphics2D g) {
+            g.drawRoundRect(4, 3, 16, 6, 2, 2);
+            g.drawRoundRect(4, 11, 16, 6, 2, 2);
+            g.drawLine(12, 17, 12, 21);
+            g.drawLine(6, 21, 18, 21);
+        }
+
+        /** Vẽ biểu tượng Packet Inspector dạng kính lúp phân tích gói tin. */
+        private static void drawPackets(Graphics2D g) {
+            g.drawOval(4, 4, 12, 12);
+            g.drawLine(14, 14, 20, 20);
         }
     }
 }

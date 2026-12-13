@@ -1,5 +1,14 @@
 package com.nhom5.netmonitor.ui;
 
+import com.nhom5.netmonitor.alert.AlertConfig;
+import com.nhom5.netmonitor.alert.AlertEvent;
+import com.nhom5.netmonitor.alert.AlertManager;
+import com.nhom5.netmonitor.alert.AlertNotifier;
+import com.nhom5.netmonitor.alert.AnomalyDetector;
+import com.nhom5.netmonitor.central.AgentStatus;
+import com.nhom5.netmonitor.central.CentralDatabase;
+import com.nhom5.netmonitor.central.ReportExporter;
+import com.nhom5.netmonitor.central.WebDashboardServer;
 import com.nhom5.netmonitor.core.BandwidthListener;
 import com.nhom5.netmonitor.core.BandwidthSample;
 import com.nhom5.netmonitor.core.ConnectionFilter;
@@ -11,11 +20,15 @@ import com.nhom5.netmonitor.monitor.bandwidth.MultiCardTracker;
 import com.nhom5.netmonitor.monitor.connection.ConnectionMonitor;
 import com.nhom5.netmonitor.network.SocketService;
 import com.nhom5.netmonitor.network.SocketCsvLog;
+import com.nhom5.netmonitor.packet.PacketCaptureService;
+import com.nhom5.netmonitor.packet.PacketStatsTracker;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,6 +40,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import javax.swing.SwingUtilities;
 
 /**
@@ -57,8 +71,8 @@ final class MonitorSession {
 
     /** Cửa sổ lịch sử băng thông giữ lại để vẽ biểu đồ và thống kê (15 phút = 900 giây). */
     static final long HISTORY_MILLIS = 15 * 60 * 1000L;
-    /** Lưu tối đa 4 màn hình con theo chỉ số 0..3 (khởi tạo lười khi người dùng mở lần đầu). */
-    private final MonitorFrame[] pages = new MonitorFrame[4];
+    /** Lưu tối đa 7 màn hình con theo chỉ số 0..6 (khởi tạo lười khi người dùng mở lần đầu). */
+    private final MonitorFrame[] pages = new MonitorFrame[7];
     /**
      * Luồng nền đơn (daemon) thực thi các tác vụ có thể chặn (khởi tạo OSHI, quét kết nối, thao tác socket)
      * để giao diện Swing không bị đơ.
@@ -116,12 +130,37 @@ final class MonitorSession {
 
     private List<InterfaceInfo> availableCards = List.of();
 
+    // --- Các thành phần cho 3 hướng cải tiến ---
+    private final AlertManager alertManager;
+    private final PacketCaptureService packetCapture = new PacketCaptureService();
+    private volatile CentralDatabase centralDb;
+    private volatile WebDashboardServer webServer;
+    private String centralDbStatus = "Đang khởi tạo";
+    private String centralDbPathText = "data/netmonitor.db";
+    private final String localHostDisplay = resolveLocalHostDisplay();
+    private long lastCentralRefreshAt;
+    private long lastPacketRefreshAt;
+
     private MonitorSession() {
         this(true);
     }
 
     private MonitorSession(boolean createWindow) {
-        window = createWindow ? new MonitorWindow(this) : null;
+        this.alertManager = new AlertManager(new AnomalyDetector(), new AlertNotifier(createWindow));
+        this.window = createWindow ? new MonitorWindow(this) : null;
+        this.alertManager.addListener(this::onAlertTriggered);
+        this.packetCapture.addPacketListener(pkt -> {
+            long now = System.currentTimeMillis();
+            if (now - lastPacketRefreshAt >= 250) {
+                lastPacketRefreshAt = now;
+                onEdt(this::refreshPacketView);
+            }
+        });
+        this.packetCapture.addStatusListener(text -> onEdt(() -> {
+            if (packetPage() != null) {
+                packetPage().showCaptureState(packetCapture.isCapturing(), text, packetCapture.geoIp().statusText());
+            }
+        }));
     }
 
     /** Tạo phiên không mở cửa sổ để phục vụ unit test logic chuyển card và lưu lịch sử. */
@@ -151,6 +190,9 @@ final class MonitorSession {
                 case 1 -> new ConnectionsFrame(this);
                 case 2 -> new StatisticsFrame(this);
                 case 3 -> new SocketTestFrame(this);
+                case 4 -> new AlertsFrame(this);
+                case 5 -> new CentralHubFrame(this);
+                case 6 -> new PacketInspectorFrame(this);
                 default -> throw new IllegalArgumentException("Unknown page");
             };
             next.prepareResponsiveLayout();
@@ -172,18 +214,22 @@ final class MonitorSession {
      * Mọi kết quả/lỗi trả về từ các bộ giám sát đều được đẩy về EDT qua {@link #onEdt(Runnable)} trước khi đụng vào UI.
      */
     private void start() {
+        initCentralDatabase();
         try {
             connections = new ConnectionMonitor();
             connections.start(
                     2000,
                     new ConnectionFilter("", null),
-                    data -> onEdt(() -> {
-                        rows = data;
-                        connectionsAt = System.currentTimeMillis();
-                        connectionError = false;
-                        connectionErrorMessage = null;
-                        if (current instanceof ConnectionsFrame || current instanceof StatisticsFrame) refresh();
-                    }),
+                    data -> {
+                        alertManager.processConnections(data);
+                        onEdt(() -> {
+                            rows = data;
+                            connectionsAt = System.currentTimeMillis();
+                            connectionError = false;
+                            connectionErrorMessage = null;
+                            if (current instanceof ConnectionsFrame || current instanceof StatisticsFrame) refresh();
+                        });
+                    },
                     err -> onEdt(() -> {
                         connectionError = true;
                         connectionErrorMessage = err == null ? "Lỗi đọc kết nối" : err.getMessage();
@@ -424,7 +470,18 @@ final class MonitorSession {
         globalBandwidthError = null;
         if (Objects.equals(id, viewedCard)) {
             socket.send(sample);
+            alertManager.processBandwidth(sample);
+            recordCentralMetricAsync("local", localHostDisplay, "127.0.0.1", sample.interfaceId(),
+                    sample.timestampMillis(), sample.recvBytesPerSec(), sample.sentBytesPerSec(),
+                    sample.usagePercent().orElse(-1.0));
             if (current instanceof DashboardFrame || current instanceof StatisticsFrame) refresh();
+            if (current instanceof CentralHubFrame) {
+                long now = System.currentTimeMillis();
+                if (now - lastCentralRefreshAt >= 2000) {
+                    lastCentralRefreshAt = now;
+                    refreshCentralHub();
+                }
+            }
         }
     }
 
@@ -462,6 +519,9 @@ final class MonitorSession {
     }
 
     private SocketTestFrame socketPage() { return (SocketTestFrame) pages[3]; }
+    private AlertsFrame alertsPage() { return (AlertsFrame) pages[4]; }
+    private CentralHubFrame centralPage() { return (CentralHubFrame) pages[5]; }
+    private PacketInspectorFrame packetPage() { return (PacketInspectorFrame) pages[6]; }
 
     /**
      * Đồng bộ dữ liệu mới nhất từ phiên sang đúng màn hình đang hiển thị ({@link #current}).
@@ -496,6 +556,12 @@ final class MonitorSession {
             statistics.showStatus(headerStatusText(state, noCardsAvailable), sampleTimestamp);
         } else if (current instanceof SocketTestFrame socketPage) {
             socketPage.refreshHeaderStatus();
+        } else if (current instanceof AlertsFrame alertsPage) {
+            alertsPage.showAlerts(alertManager.listAlerts(), alertManager.unreadCount());
+        } else if (current instanceof CentralHubFrame) {
+            refreshCentralHub();
+        } else if (current instanceof PacketInspectorFrame) {
+            refreshPacketView();
         }
     }
 
@@ -533,6 +599,13 @@ final class MonitorSession {
      * 2) Đẩy sự kiện lên EDT để lưu vào bộ đệm 500 dòng và hiển thị trên bảng nhật ký Socket Test.
      */
     private void acceptSocketEvent(SocketService.Event event) {
+        // Nếu phía Server vừa nhận bản tin METRICS từ một Agent từ xa, ghi nhận vào cơ sở dữ liệu tập trung SQLite.
+        if (event != null && "Nhận".equals(event.type()) && event.metrics() != null) {
+            String peer = extractPeerHost(event.message());
+            SocketService.Metrics m = event.metrics();
+            recordCentralMetricAsync(peer, "Agent " + peer, peer, m.interfaceId(),
+                    m.timestamp(), m.recvBytesPerSec(), m.sentBytesPerSec(), -1.0);
+        }
         // Giữ khóa csvDispatchLock để đảm bảo việc kiểm tra cờ closed/csvRequested và gửi tác vụ vào csvWorker diễn ra nguyên tử.
         synchronized (csvDispatchLock) {
             if (closed) return;
@@ -718,11 +791,407 @@ final class MonitorSession {
         }
         if (window != null) window.dispose();
         worker.execute(() -> {
+            packetCapture.close();
+            alertManager.close();
+            WebDashboardServer web = webServer;
+            webServer = null;
+            if (web != null) web.close();
+            CentralDatabase db = centralDb;
+            centralDb = null;
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (SQLException ignored) {
+                }
+            }
             socket.close();
             if (connections != null) connections.close();
             if (bandwidth != null) bandwidth.stop();
         });
         worker.shutdown();
+    }
+
+    // ==================== CẢI TIẾN 2: CẢNH BÁO & PHÁT HIỆN BẤT THƯỜNG ====================
+
+    AlertConfig alertConfig() {
+        return alertManager.config();
+    }
+
+    boolean isSystemTraySupported() {
+        return alertManager.isSystemTraySupported();
+    }
+
+    void updateAlertConfig(AlertConfig config) {
+        alertManager.updateConfig(config);
+        if (alertsPage() != null) alertsPage().loadConfig(config);
+    }
+
+    void addBlacklistIp(String ip) {
+        AlertConfig updated = alertManager.addBlacklistIp(ip);
+        if (alertsPage() != null) alertsPage().loadConfig(updated);
+        CentralDatabase db = centralDb;
+        if (db != null && !closed) {
+            worker.execute(() -> {
+                try {
+                    db.saveBlacklistIp(ip, "Thêm từ giao diện");
+                } catch (SQLException ignored) {
+                }
+            });
+        }
+    }
+
+    void removeBlacklistIp(String ip) {
+        AlertConfig updated = alertManager.removeBlacklistIp(ip);
+        if (alertsPage() != null) alertsPage().loadConfig(updated);
+        CentralDatabase db = centralDb;
+        if (db != null && !closed) {
+            worker.execute(() -> {
+                try {
+                    db.removeBlacklistIp(ip);
+                } catch (SQLException ignored) {
+                }
+            });
+        }
+    }
+
+    void acknowledgeAllAlerts() {
+        alertManager.acknowledgeAll();
+        if (window != null) window.updateAlertBadge(alertManager.unreadCount());
+        if (alertsPage() != null) alertsPage().showAlerts(alertManager.listAlerts(), alertManager.unreadCount());
+        CentralDatabase db = centralDb;
+        if (db != null && !closed) {
+            worker.execute(() -> {
+                try {
+                    db.acknowledgeAllAlerts();
+                } catch (SQLException ignored) {
+                }
+            });
+        }
+    }
+
+    void clearAllAlerts() {
+        alertManager.clearHistory();
+        if (window != null) window.updateAlertBadge(0);
+        if (alertsPage() != null) alertsPage().showAlerts(List.of(), 0);
+        CentralDatabase db = centralDb;
+        if (db != null && !closed) {
+            worker.execute(() -> {
+                try {
+                    db.clearAlerts();
+                } catch (SQLException ignored) {
+                }
+            });
+        }
+    }
+
+    void testTelegram(String token, String chatId, Consumer<String> onResult) {
+        alertManager.testTelegram(token, chatId).thenAccept(msg -> onEdt(() -> onResult.accept(msg)));
+    }
+
+    void simulatePortScanAlert() {
+        List<ConnectionInfo> fakeScan = new ArrayList<>();
+        int count = Math.max(alertManager.config().portScanMinPorts(), 12);
+        for (int i = 0; i < count; i++) {
+            fakeScan.add(new ConnectionInfo("TCP", "192.168.1.25", 50000 + i, "198.51.100.77", 20 + i, "SYN_SENT", 9999));
+        }
+        List<AlertEvent> fired = alertManager.processConnections(fakeScan);
+        if (fired.isEmpty()) {
+            alertManager.triggerManualAlert(AlertEvent.Severity.CRITICAL, AlertEvent.Category.PORT_SCAN,
+                    "198.51.100.77",
+                    "Mô phỏng quét port (" + count + " cổng)",
+                    "Mô phỏng 1 IP mở " + count + " kết nối tới nhiều port khác nhau để kiểm thử cảnh báo.");
+        }
+    }
+
+    void simulateBandwidthAlert() {
+        alertManager.triggerManualAlert(AlertEvent.Severity.WARNING, AlertEvent.Category.BANDWIDTH_THRESHOLD,
+                viewedCard != null ? viewedCard : "eth0",
+                "Kiểm thử cảnh báo băng thông vượt ngưỡng",
+                "Cảnh báo kiểm thử thủ công qua giao diện, SystemTray và Telegram Bot.");
+    }
+
+    private void onAlertTriggered(AlertEvent event) {
+        CentralDatabase db = centralDb;
+        if (db != null && !closed) {
+            worker.execute(() -> {
+                try {
+                    db.recordAlert(event);
+                } catch (SQLException ignored) {
+                }
+            });
+        }
+        onEdt(() -> {
+            if (window != null) window.updateAlertBadge(alertManager.unreadCount());
+            if (alertsPage() != null && current == alertsPage()) {
+                alertsPage().showAlerts(alertManager.listAlerts(), alertManager.unreadCount());
+            }
+        });
+    }
+
+    // ==================== CẢI TIẾN 1: GIÁM SÁT ĐA MÁY, SQLITE, WEB & EXCEL/PDF ====================
+
+    private void initCentralDatabase() {
+        if (window == null) return; // Không tạo tệp SQLite trên đĩa khi chạy unit test createForTest().
+        Path dbPath = Path.of("data", "netmonitor.db");
+        try {
+            CentralDatabase db = new CentralDatabase(dbPath);
+            centralDb = db;
+            centralDbStatus = "SQLite: Hoạt động";
+            centralDbPathText = dbPath.toString();
+            Set<String> savedBlacklist = db.loadBlacklistIps();
+            if (!savedBlacklist.isEmpty()) {
+                alertManager.updateConfig(alertManager.config().withBlacklistedIps(savedBlacklist));
+            }
+            List<AlertEvent> savedAlerts = db.listAlerts(200);
+            if (!savedAlerts.isEmpty()) {
+                alertManager.preloadHistory(savedAlerts);
+            }
+            onEdt(() -> {
+                if (window != null) window.updateAlertBadge(alertManager.unreadCount());
+                if (alertsPage() != null) {
+                    alertsPage().loadConfig(alertManager.config());
+                    alertsPage().showAlerts(alertManager.listAlerts(), alertManager.unreadCount());
+                }
+            });
+        } catch (IOException | SQLException ex) {
+            centralDbStatus = "Lỗi SQLite";
+            centralDbPathText = ex.getMessage() == null ? "Không mở được DB" : ex.getMessage();
+        }
+    }
+
+    private void recordCentralMetricAsync(String agentId, String displayName, String peerAddress,
+                                          String interfaceId, long timestampMillis,
+                                          double recvBps, double sentBps, double usagePct) {
+        CentralDatabase db = centralDb;
+        if (db == null || closed) return;
+        worker.execute(() -> {
+            if (closed) return;
+            try {
+                db.recordMetric(agentId, displayName, peerAddress, interfaceId,
+                        timestampMillis, recvBps, sentBps, usagePct);
+            } catch (SQLException ignored) {
+            }
+        });
+    }
+
+    void refreshCentralHub() {
+        CentralDatabase db = centralDb;
+        if (db == null || closed) {
+            if (centralPage() != null) centralPage().showAgents(List.of(), centralDbStatus, centralDbPathText);
+            return;
+        }
+        worker.execute(() -> {
+            if (closed) return;
+            try {
+                List<AgentStatus> agents = db.listAgents(System.currentTimeMillis(),
+                        CentralDatabase.DEFAULT_OFFLINE_THRESHOLD_MILLIS);
+                onEdt(() -> {
+                    if (centralPage() != null) {
+                        centralPage().showAgents(agents, centralDbStatus, centralDbPathText);
+                    }
+                });
+            } catch (SQLException ex) {
+                onEdt(() -> {
+                    if (centralPage() != null) {
+                        centralPage().showAgents(List.of(), "Lỗi SQLite", ex.getMessage());
+                    }
+                });
+            }
+        });
+    }
+
+    void loadCentralHistory(String agentId) {
+        CentralDatabase db = centralDb;
+        if (db == null || closed || agentId == null) return;
+        worker.execute(() -> {
+            if (closed) return;
+            try {
+                long since = System.currentTimeMillis() - 60 * 60_000L;
+                List<AgentStatus.MetricRecord> hist = db.getHistory(agentId, since, 100);
+                onEdt(() -> {
+                    if (centralPage() != null) centralPage().showHistory(hist);
+                });
+            } catch (SQLException ignored) {
+            }
+        });
+    }
+
+    boolean isWebDashboardRunning() {
+        WebDashboardServer web = webServer;
+        return web != null && web.isRunning();
+    }
+
+    int webDashboardPort() {
+        WebDashboardServer web = webServer;
+        return web == null ? -1 : web.port();
+    }
+
+    void startWebDashboard(int port) {
+        CentralDatabase db = centralDb;
+        if (db == null || closed) {
+            if (centralPage() != null) centralPage().showWebState(false, -1, "Lỗi: Cơ sở dữ liệu SQLite chưa sẵn sàng.");
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                WebDashboardServer web = webServer;
+                if (web == null) {
+                    web = new WebDashboardServer(db);
+                    webServer = web;
+                }
+                int actualPort = web.start(port);
+                onEdt(() -> {
+                    if (centralPage() != null) centralPage().showWebState(true, actualPort, null);
+                });
+            } catch (IOException ex) {
+                onEdt(() -> {
+                    if (centralPage() != null) {
+                        centralPage().showWebState(false, -1, "Lỗi khởi động Web Server: " + ex.getMessage());
+                    }
+                });
+            }
+        });
+    }
+
+    void stopWebDashboard() {
+        worker.execute(() -> {
+            WebDashboardServer web = webServer;
+            if (web != null) web.stop();
+            onEdt(() -> {
+                if (centralPage() != null) centralPage().showWebState(false, -1, "Web Dashboard đã dừng.");
+            });
+        });
+    }
+
+    void exportCentralReport(Path target, boolean excel, Consumer<String> onDone) {
+        CentralDatabase db = centralDb;
+        if (db == null || closed) {
+            onDone.accept("Lỗi: Cơ sở dữ liệu SQLite chưa sẵn sàng.");
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                long now = System.currentTimeMillis();
+                List<AgentStatus> agents = db.listAgents(now, CentralDatabase.DEFAULT_OFFLINE_THRESHOLD_MILLIS);
+                List<AgentStatus.MetricRecord> history = db.getHistory(null, now - 60 * 60_000L, 2000);
+                List<AlertEvent> alerts = db.listAlerts(200);
+                if (excel) {
+                    ReportExporter.exportExcel(target, agents, history, alerts);
+                } else {
+                    ReportExporter.exportPdf(target, agents, history, alerts);
+                }
+                onEdt(() -> onDone.accept("Đã xuất báo cáo thành công tới:\n" + target));
+            } catch (IOException | SQLException ex) {
+                onEdt(() -> onDone.accept("Lỗi xuất báo cáo: " + ex.getMessage()));
+            }
+        });
+    }
+
+    // ==================== CẢI TIẾN 3: BẮT GÓI TIN, PHÂN TÍCH GIAO THỨC & GEOIP ====================
+
+    void initPacketInspector() {
+        if (closed) return;
+        worker.execute(() -> {
+            List<PacketCaptureService.CaptureInterface> list = PacketCaptureService.listPcapInterfaces();
+            String geoStatus = packetCapture.geoIp().statusText();
+            onEdt(() -> {
+                if (packetPage() != null) {
+                    packetPage().setInterfaces(list, geoStatus);
+                    String initMsg = list.isEmpty()
+                            ? "Chưa cài Npcap — dùng 'Chạy mô phỏng' hoặc 'Mở .pcap' (cài Npcap để bắt Live Pcap4J)"
+                            : "Pcap4J sẵn sàng (" + list.size() + " giao diện mạng)";
+                    packetPage().showCaptureState(packetCapture.isCapturing(), initMsg, geoStatus);
+                }
+            });
+        });
+    }
+
+    void startLivePacketCapture(String interfaceName, String bpfFilter) {
+        if (closed) return;
+        worker.execute(() -> packetCapture.startLiveCapture(interfaceName, bpfFilter));
+    }
+
+    void startSimulatedPacketCapture() {
+        if (closed) return;
+        worker.execute(packetCapture::startSimulationCapture);
+    }
+
+    void stopPacketCapture() {
+        if (closed) return;
+        worker.execute(() -> {
+            packetCapture.stop();
+            onEdt(this::refreshPacketView);
+        });
+    }
+
+    void clearPackets() {
+        packetCapture.clear();
+        refreshPacketView();
+    }
+
+    void importPcapFile(Path pcapPath, Consumer<String> onDone) {
+        if (closed) return;
+        worker.execute(() -> {
+            try {
+                int count = packetCapture.importPcapFile(pcapPath);
+                onEdt(() -> {
+                    refreshPacketView();
+                    onDone.accept("Đã phân tích thành công " + count + " gói tin từ " + pcapPath.getFileName());
+                });
+            } catch (IOException ex) {
+                onEdt(() -> onDone.accept("Lỗi đọc tệp .pcap: " + ex.getMessage()));
+            }
+        });
+    }
+
+    void loadGeoLiteDatabase(Path mmdbPath, Consumer<String> onDone) {
+        if (closed) return;
+        worker.execute(() -> {
+            try {
+                packetCapture.geoIp().loadDatabase(mmdbPath);
+                String status = packetCapture.geoIp().statusText();
+                onEdt(() -> {
+                    if (packetPage() != null) {
+                        packetPage().showCaptureState(packetCapture.isCapturing(),
+                                "Đã nạp cơ sở dữ liệu GeoLite2 thành công.", status);
+                    }
+                    onDone.accept("Đã nạp GeoLite2: " + mmdbPath.getFileName());
+                });
+            } catch (IOException ex) {
+                onEdt(() -> onDone.accept("Lỗi nạp GeoLite2: " + ex.getMessage()));
+            }
+        });
+    }
+
+    String packetStatusSummary(long totalPackets, long totalBytes) {
+        return packetCapture.modeLabel() + "  ·  Tổng: " + totalPackets + " gói (" + TrafficChart.volume(totalBytes) + ")";
+    }
+
+    private void refreshPacketView() {
+        if (packetPage() == null) return;
+        PacketStatsTracker tracker = packetCapture.stats();
+        packetPage().showPacketSnapshot(
+                tracker.totalPackets(),
+                tracker.totalBytes(),
+                tracker.protocolStats(),
+                tracker.topDestIps(20),
+                tracker.recentPackets());
+    }
+
+    private static String resolveLocalHostDisplay() {
+        try {
+            return InetAddress.getLocalHost().getHostName() + " (Máy này)";
+        } catch (Exception ignored) {
+            return "LocalHost (Máy này)";
+        }
+    }
+
+    private static String extractPeerHost(String eventMessage) {
+        if (eventMessage == null || eventMessage.isBlank()) return "agent-unknown";
+        String firstPart = eventMessage.split("·")[0].trim();
+        if (firstPart.startsWith("/")) firstPart = firstPart.substring(1);
+        int colon = firstPart.lastIndexOf(':');
+        return colon > 0 ? firstPart.substring(0, colon) : firstPart;
     }
 
     /**

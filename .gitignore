@@ -1,4 +1,8 @@
 /target/
+/data/
+*.db
+*.db-wal
+*.db-shm
 /nbproject/private/
 /.idea/
 /.vscode/
