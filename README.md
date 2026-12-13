@@ -28,7 +28,20 @@
   - Truyền mẫu tốc độ card thực qua TCP JSON v1 một dòng (`METRICS`), đo truyền khối **1 / 8 / 32 / 64 MB** (`MB/s` và `RTT ms` qua `PING/PONG` + `TRANSFER/ACK`), hỗ trợ tối đa 16 client đồng thời.
   - Ghi log CSV liên tục (không giới hạn 500 dòng bảng UI) hoặc xuất snapshot CSV; console `Agent`/`Server` dùng chung `SocketService` và cô lập lỗi ghi CSV để không làm timeout kết quả đo mạng.
 - **Công cụ đối chiếu băng thông:** `BandwidthConsoleDemo` và `AccuracyBenchmark` xuất CSV để đối chiếu trực tiếp với Windows Task Manager / Resource Monitor.
-- **Giới hạn đã biết:** Chưa có xác thực hoặc mã hóa TLS cho Socket Test; chỉ dùng trong mạng thử nghiệm tin cậy.
+- **Hướng cải tiến 1 — Giám sát nhiều máy & Dashboard tập trung (`central` / `CentralHubFrame`):**
+  - Tự động lưu lịch sử băng thông của máy cục bộ và nhiều Agent kết nối qua TCP Socket vào **SQLite (JDBC)** tại `data/netmonitor.db`.
+  - Tích hợp **Web Dashboard thời gian thực** (`com.sun.net.httpserver.HttpServer`, mặc định cổng `8080`) có thể mở trên trình duyệt máy tính hoặc điện thoại cùng mạng LAN (hiển thị danh sách máy Online/Offline, biểu đồ lưu lượng và cảnh báo).
+  - Hỗ trợ xuất báo cáo **Excel (`.xlsx` — Apache POI)** 3 sheet và **PDF (`.pdf` — OpenPDF hỗ trợ Unicode tiếng Việt)** trực tiếp từ giao diện Swing lẫn Web Dashboard.
+- **Hướng cải tiến 2 — Cảnh báo & phát hiện bất thường (`alert` / `AlertsFrame`):**
+  - Cảnh báo khi băng thông Download/Upload hoặc `%` băng thông sử dụng vượt ngưỡng (có thời gian nghỉ cooldown chống spam).
+  - Phát hiện dấu hiệu **quét port (Port Scan)** theo cửa sổ thời gian trượt (phát hiện 1 IP mở kết nối tới nhiều port khác nhau, kèm nút mô phỏng để demo nhanh).
+  - Quản lý **danh sách IP đen (Blacklist)** lưu bền vững trong SQLite (hỗ trợ IP chính xác, tiền tố `*` và dải CIDR IPv4).
+  - Thông báo đa kênh: bảng nhật ký + badge đếm trên giao diện Swing, **Windows SystemTray** và **Telegram Bot API** (có nút gửi thử).
+- **Hướng cải tiến 3 — Bắt gói tin & phân tích giao thức (`packet` / `PacketInspectorFrame`):**
+  - Bắt gói tin trực tiếp bằng **Pcap4J** (khi máy đã cài **Npcap**) có hỗ trợ bộ lọc BPF, đồng thời hỗ trợ **đọc tệp `.pcap` chuẩn Wireshark bằng Java thuần** và **chế độ mô phỏng gói tin nhị phân** khi máy chưa cài Npcap.
+  - Thống kê lưu lượng theo giao thức (`TCP`, `UDP`, `HTTP`, `DNS`, `HTTPS`, `ICMP`) và theo **IP đích**, xem chi tiết giải mã từng gói tin + Hex/ASCII Dump.
+  - Tra cứu quốc gia của IP đích ngoại tuyến bằng **MaxMind GeoLite2 (`.mmdb`)** kèm bảng dự phòng offline tích hợp sẵn.
+- **Giới hạn đã biết:** Chưa có xác thực hoặc mã hóa TLS cho Socket Test / Web Dashboard; chỉ dùng trong mạng thử nghiệm tin cậy. Bắt gói tin live Pcap4J trên Windows yêu cầu cài đặt Npcap.
 
 ---
 
@@ -40,6 +53,10 @@
   - `com.github.oshi:oshi-core:7.6.1` — đọc card mạng và bảng kết nối TCP/UDP của hệ điều hành.
   - `org.jfree:jfreechart:1.5.6` — vẽ biểu đồ lưu lượng thời gian thực.
   - `com.google.code.gson:gson:2.15.0` — mã hóa/giải mã bản tin JSON chế độ strict.
+  - `org.xerial:sqlite-jdbc:3.49.1.0` — lưu trữ lịch sử nhiều Agent, cảnh báo và IP đen bằng SQLite (JDBC).
+  - `org.apache.poi:poi-ooxml:5.4.0` & `com.github.librepdf:openpdf:2.0.3` — xuất báo cáo Excel (`.xlsx`) và PDF (`.pdf`) hỗ trợ tiếng Việt.
+  - `org.pcap4j:pcap4j-core:1.8.2` & `com.maxmind.geoip2:geoip2:4.2.1` — bắt gói tin, phân tích giao thức và tra cứu quốc gia IP offline.
+  - `com.sun.net.httpserver.HttpServer`, `java.awt.SystemTray`, `java.net.http.HttpClient` (tích hợp sẵn trong JDK 17+) — Web Dashboard LAN, thông báo khay hệ thống và Telegram Bot API.
   - `org.junit.jupiter:junit-jupiter` — kiểm thử đơn vị và kiểm thử tích hợp.
 - **Hệ điều hành mục tiêu:** Windows 10 / 11 (x64).
 

@@ -3,8 +3,11 @@ package com.nhom5.netmonitor.ui;
 import com.nhom5.netmonitor.core.BandwidthSample;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthHistory;
 import com.nhom5.netmonitor.monitor.bandwidth.BandwidthMonitor.InterfaceInfo;
+import java.awt.GraphicsEnvironment;
 import java.util.List;
 import java.util.OptionalDouble;
+import javax.swing.SwingUtilities;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -80,6 +83,24 @@ class MonitorSessionSwitchTest {
             assertEquals(2_500L, session.historyFor("wlan0").sessionStats().totalBytesRecv());
         } finally {
             session.close();
+        }
+    }
+
+    @Test
+    void opensAndSwitchesAllSevenScreensWithoutErrors() throws Exception {
+        Assumptions.assumeFalse(GraphicsEnvironment.isHeadless(), "Cần môi trường đồ họa để kiểm thử Swing");
+        MonitorSession session = MonitorSession.createForTest();
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                for (int page = 0; page < 7; page++) {
+                    session.show(page);
+                }
+                session.simulatePortScanAlert();
+                session.simulateBandwidthAlert();
+                session.show(4);
+            });
+        } finally {
+            SwingUtilities.invokeAndWait(session::close);
         }
     }
 }
