@@ -71,7 +71,7 @@ network-monitor-tool/
 ├── .gitignore                                      # Loại trừ target/, file tạm, *.docx và file cá nhân khỏi Git
 ├── CONTRIBUTING.md                                 # Quy ước nhánh, commit, quy trình fork & Pull Request của nhóm
 ├── LICENSE                                         # Giấy phép mã nguồn mở MIT
-├── pom.xml                                         # Cấu hình Maven (Java 17, OSHI, JFreeChart, Gson, JUnit 5, Shade JAR)
+├── pom.xml                                         # Cấu hình Maven (Java 17, OSHI, JFreeChart, Gson, SQLite, POI, OpenPDF, Pcap4J, GeoIP2, JUnit 5, Shade JAR)
 ├── README.md                                       # Tài liệu giới thiệu, cấu trúc dự án và hướng dẫn chạy/kiểm thử
 │
 ├── docs/                                           # Tài liệu thiết kế, khảo sát, giao thức và hồ sơ kiểm thử
@@ -109,6 +109,21 @@ network-monitor-tool/
     ├── main/java/com/nhom5/netmonitor/
     │   ├── App.java                                # Điểm vào chính (`main`) khởi chạy ứng dụng Swing (Dashboard)
     │   │
+    │   ├── alert/                                  # Module cảnh báo & phát hiện bất thường (Hướng cải tiến 2)
+    │   │   ├── AlertConfig.java                    # Cấu hình ngưỡng băng thông, quy tắc quét port, thời gian nghỉ (cooldown) và Telegram Bot
+    │   │   ├── AlertEvent.java                     # Record đại diện 1 sự kiện cảnh báo (loại, mức độ, nguồn, mô tả, thời gian)
+    │   │   ├── AlertManager.java                   # Điều phối phát hiện bất thường, lưu cảnh báo vào SQLite và gửi thông báo đa kênh
+    │   │   ├── AlertNotifier.java                  # Gửi thông báo qua Windows SystemTray và Telegram Bot API
+    │   │   ├── AnomalyDetector.java                # Phát hiện vượt ngưỡng băng thông, quét port theo cửa sổ trượt và lọc IP đen (IP/wildcard/CIDR)
+    │   │   └── package-info.java                   # Mô tả package `alert`
+    │   │
+    │   ├── central/                                # Module giám sát tập trung, SQLite, Web Dashboard & xuất báo cáo (Hướng cải tiến 1)
+    │   │   ├── AgentStatus.java                    # Record trạng thái từng máy/Agent và bản ghi lịch sử băng thông từ SQLite
+    │   │   ├── CentralDatabase.java                # Tầng truy cập SQLite (`data/netmonitor.db`) lưu lịch sử đa Agent, cảnh báo và IP đen
+    │   │   ├── ReportExporter.java                 # Xuất báo cáo tổng hợp ra Excel (`.xlsx` — Apache POI) và PDF (`.pdf` — OpenPDF Unicode)
+    │   │   ├── WebDashboardServer.java             # Máy chủ HTTP nhúng (`com.sun.net.httpserver.HttpServer`, cổng `8080`) phục vụ Web Dashboard & REST API
+    │   │   └── package-info.java                   # Mô tả package `central`
+    │   │
     │   ├── core/                                   # Lớp dữ liệu dùng chung bất biến & listener (độc lập UI/OSHI)
     │   │   ├── BandwidthListener.java              # Interface callback nhận mẫu băng thông và lỗi đọc card
     │   │   ├── BandwidthSample.java                # Record lưu 1 mẫu tốc độ gửi/nhận, tổng byte, % usage, thông số card
@@ -138,20 +153,35 @@ network-monitor-tool/
     │   │   ├── Server.java                         # CLI Server lắng nghe đa client và ghi log CSV an toàn
     │   │   └── package-info.java                   # Mô tả package `network`
     │   │
+    │   ├── packet/                                 # Module bắt gói tin, phân tích giao thức & GeoIP (Hướng cải tiến 3)
+    │   │   ├── CapturedPacket.java                 # Record lưu thông tin 1 gói tin đã giải mã (IP nguồn/đích, port, giao thức, quốc gia, byte thô)
+    │   │   ├── GeoIpLookup.java                    # Tra cứu quốc gia của IP đích bằng MaxMind GeoLite2 (`.mmdb`) kèm bảng offline dự phòng
+    │   │   ├── PacketCaptureService.java           # Bắt gói tin live qua Pcap4J (Npcap), đọc tệp `.pcap` thuần Java và chế độ mô phỏng nhị phân
+    │   │   ├── PacketStatsTracker.java             # Thống kê lưu lượng gói tin theo giao thức (TCP/UDP/HTTP/DNS/HTTPS/ICMP) và theo IP đích
+    │   │   ├── ProtocolAnalyzer.java               # Giải mã header Ethernet/IPv4/TCP/UDP/ICMP/HTTP/DNS và xuất Hex/ASCII Dump
+    │   │   └── package-info.java                   # Mô tả package `packet`
+    │   │
     │   └── ui/                                     # Giao diện desktop Java Swing + JFreeChart
     │       ├── MonitorWindow.java                  # Cửa sổ JFrame duy nhất (sidebar + icon vector, header, thu nhỏ/thu phóng/đóng, kéo thả)
-    │       ├── MonitorFrame.java                   # Lớp cha JPanel cho 4 trang, hỗ trợ co giãn responsive theo chiều rộng
-    │       ├── MonitorSession.java                 # Điều phối trung tâm giữa monitor, Socket, CSV và 4 màn hình trên EDT
+    │       ├── MonitorFrame.java                   # Lớp cha JPanel cho 7 trang, hỗ trợ co giãn responsive theo chiều rộng
+    │       ├── MonitorSession.java                 # Điều phối trung tâm giữa monitor, Socket, SQLite, Alert, Packet và 7 màn hình trên EDT
     │       ├── DashboardFrame.java                 # Màn hình chính: tốc độ, tổng phiên, biểu đồ 60s, chọn nhiều card & card xem
     │       ├── ConnectionsFrame.java               # Bảng kết nối JTable, tìm kiếm, lọc TCP/UDP/trạng thái, nút Làm mới
     │       ├── ConnectionTableModel.java           # AbstractTableModel cho bảng kết nối, cập nhật an toàn trên EDT
     │       ├── StatisticsFrame.java                # Thống kê theo phiên (1/5/15 phút), top IP/port & xuất CSV theo card
     │       ├── SocketTestFrame.java                # Màn hình cấu hình Server/Client, đo khối 1–64 MB + RTT, ghi/xuất CSV
+    │       ├── AlertsFrame.java                    # Màn hình Alerts & Security: ngưỡng băng thông, phát hiện quét port, IP đen, SystemTray/Telegram & nhật ký
+    │       ├── CentralHubFrame.java                # Màn hình Central Hub: quản lý đa máy/Agent từ SQLite, bật/tắt Web Dashboard `:8080` & xuất Excel/PDF
+    │       ├── PacketInspectorFrame.java           # Màn hình Packet Inspector: bắt gói tin Pcap4J / đọc `.pcap` / mô phỏng, thống kê giao thức & Hex Dump
     │       ├── TrafficChart.java                   # Biểu đồ JFreeChart spline tô nền kèm crosshair & tooltip chi tiết
     │       ├── UiTheme.java                        # Bảng màu dark theme, thẻ bo góc `SurfacePanel` và helper dùng chung (label, button, textField, trạng thái)
     │       └── package-info.java                   # Mô tả package `ui`
     │
     └── test/java/com/nhom5/netmonitor/             # Bộ kiểm thử tự động JUnit 5 (`mvn clean test`)
+        ├── alert/
+        │   └── AlertSystemTest.java                # Test phát hiện vượt ngưỡng băng thông, quét port theo cửa sổ thời gian và lọc IP đen/CIDR
+        ├── central/
+        │   └── CentralHubTest.java                 # Test lưu/đọc SQLite đa Agent, xuất Excel/PDF và endpoint Web Dashboard
         ├── monitor/
         │   ├── bandwidth/
         │   │   └── BandwidthModuleTest.java        # Unit test BandwidthCalculator, BandwidthHistory, MultiCardTracker, mất/phục hồi card
@@ -163,6 +193,8 @@ network-monitor-tool/
         │   ├── SocketServiceTest.java              # 27 ca test tích hợp TCP (framing, JSON lỗi, đo khối, đa client, timeout, reconnect)
         │   ├── SocketSoakTest.java                 # Ca chạy bền 4 client trong 600 giây (mặc định skip, bật bằng cờ riêng)
         │   └── SocketTestSupport.java              # Tiện ích dùng chung cho các lớp test Socket
+        ├── packet/
+        │   └── PacketAnalysisTest.java             # Test giải mã gói tin TCP/UDP/HTTP/DNS, đọc tệp `.pcap` và thống kê IP đích/GeoIP
         └── ui/
             └── MonitorSessionSwitchTest.java       # Test chuyển đổi nhiều card (A → B → A giữ tổng phiên) & định dạng dung lượng
 ```
@@ -215,10 +247,16 @@ java -cp target/netmonitor-0.1.0-SNAPSHOT.jar com.nhom5.netmonitor.network.Serve
 java -cp target/netmonitor-0.1.0-SNAPSHOT.jar com.nhom5.netmonitor.network.Agent 127.0.0.1 5000 8000000 10 client-run.csv
 ```
 
-### 5. Chạy kiểm thử tự động & Benchmark
+### 5. Dùng nhanh 3 màn hình cải tiến mới
+
+- **Central Hub (Đa máy + SQLite + Web Dashboard):** Chuyển tab **Central Hub** → giữ cổng `8080` → nhấn **Bật Web Dashboard** → nhấn **Mở trình duyệt** (hoặc mở `http://<IP-LAN>:8080` trên điện thoại). Bật **Socket Test → Server** để nhận thêm Agent từ máy khác; dùng **Xuất Excel (.xlsx)** / **Xuất PDF (.pdf)** để xuất báo cáo từ `data/netmonitor.db`.
+- **Alerts & Security:** Chuyển tab **Alerts & Security** → chỉnh ngưỡng băng thông / quét port / thêm IP đen → nhấn **Lưu cấu hình**. Có thể bấm **Mô phỏng quét port** hoặc **Thử cảnh báo BW** để kiểm tra ngay SystemTray & bảng nhật ký (hoặc nhập Bot Token + Chat ID rồi bấm **Gửi thử Telegram**).
+- **Packet Inspector:** Chuyển tab **Packet Inspector** → chọn **Chạy mô phỏng** (không cần cài Npcap), **Mở .pcap** (đọc file Wireshark), hoặc cài **Npcap** rồi chọn card mạng + nhấn **Bắt Live (Pcap4J)**. Có thể bấm **Nạp GeoLite2 .mmdb** để dùng dữ liệu quốc gia đầy đủ.
+
+### 6. Chạy kiểm thử tự động & Benchmark
 
 ```powershell
-# Chạy toàn bộ 43 ca unit/integration test nhanh
+# Chạy toàn bộ 52 ca unit/integration test nhanh (1 ca soak test mặc định skip)
 mvn clean test
 
 # Chạy phiên kiểm thử bền 4 client trong 600 giây (10 phút)
