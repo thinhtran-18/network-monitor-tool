@@ -7,8 +7,11 @@ import com.nhom5.netmonitor.ui.UiTheme.SurfacePanel;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
@@ -26,10 +29,15 @@ import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 
 /**
- * Màn hình Bắt gói tin & Phân tích giao thức (Hướng cải tiến 3):
- * bắt gói tin bằng Pcap4J (Npcap), đọc tệp {@code .pcap} hoặc chế độ mô phỏng kiểm thử,
- * thống kê lưu lượng theo giao thức (TCP/UDP/HTTP/DNS/HTTPS/ICMP) và theo IP đích kèm quốc gia GeoLite2,
- * đồng thời xem chi tiết giải mã và Hex Dump của từng gói tin.
+ * Màn hình Bắt gói tin &amp; Phân tích giao thức (Hướng cải tiến 3).
+ * <p>
+ * Gồm 4 vùng chức năng chính trên bố cục 1440x900:
+ * <ul>
+ *   <li>Thanh công cụ: chọn card Pcap4J (Npcap), nhập bộ lọc BPF, bắt gói Live / Mô phỏng / mở tệp {@code .pcap} và nạp cơ sở dữ liệu GeoLite2 ({@code .mmdb}).</li>
+ *   <li>Hàng thẻ thống kê: tổng hợp số gói, dung lượng và tỷ lệ theo giao thức (TCP/UDP/HTTP/DNS/HTTPS/ICMP) và theo IP đích kèm quốc gia GeoIP.</li>
+ *   <li>Bảng danh sách gói tin bắt được theo thời gian thực (mới nhất lên đầu).</li>
+ *   <li>Khung chi tiết giải mã từng tầng giao thức và Hex Dump của gói tin đang chọn.</li>
+ * </ul>
  */
 public final class PacketInspectorFrame extends MonitorFrame {
     private final JComboBox<Object> ifaceCombo = new JComboBox<>();
@@ -48,6 +56,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
     private final JTable packetTable = new JTable(packetModel);
     private final JTextArea detailArea = new JTextArea();
 
+    /** Khởi tạo màn hình Packet Inspector, dựng các vùng giao diện và nạp danh sách card Pcap4J / GeoIP. */
     PacketInspectorFrame(MonitorSession session) {
         super(session, "Packet Inspector", 6, 1440, 900);
         addToolbar();
@@ -56,6 +65,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
         session.initPacketInspector();
     }
 
+    /** Dựng thanh công cụ phía trên: chọn card Pcap4J, bộ lọc BPF, điều khiển bắt gói, đọc .pcap và nạp GeoLite2. */
     private void addToolbar() {
         SurfacePanel bar = new SurfacePanel(264, 88, 1152, 108);
         bar.add(UiTheme.label("Card Pcap4J:", 18, 16, 86, 28, 12, UiTheme.MUTED, false));
@@ -77,6 +87,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
             if (selected instanceof PacketCaptureService.CaptureInterface ci) {
                 session.startLivePacketCapture(ci.name(), bpfField.getText().trim());
             } else {
+                // Khi máy chưa cài Npcap, ComboBox chỉ chứa chuỗi thông báo nên hướng dẫn người dùng phương án thay thế.
                 JOptionPane.showMessageDialog(this,
                         "Máy chưa cài đặt Npcap nên không thể bắt Live Pcap4J.\n"
                                 + "Bạn có thể cài Npcap (https://npcap.com), hoặc dùng 'Mở tệp .pcap' / 'Chạy mô phỏng'.",
@@ -133,34 +144,29 @@ public final class PacketInspectorFrame extends MonitorFrame {
         addPageComponent(bar);
     }
 
+    /** Dựng 2 thẻ thống kê ở giữa: lưu lượng theo giao thức (trái) và theo IP đích + quốc gia GeoIP (phải). */
     private void addStatsCards() {
         SurfacePanel protoCard = new SurfacePanel(264, 212, 420, 206);
         protoCard.add(UiTheme.label("Thống kê theo giao thức (TCP / UDP / HTTP / DNS)", 16, 12, 390, 24, 14, UiTheme.WHITE, true));
         styleTable(protoTable, new int[]{95, 95, 110, 80});
-        JScrollPane pScroll = new JScrollPane(protoTable);
-        pScroll.setBounds(14, 44, 392, 148);
-        pScroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        pScroll.getViewport().setBackground(UiTheme.CARD);
-        protoCard.add(pScroll);
+        protoCard.add(darkScrollPane(protoTable, 14, 44, 392, 148, UiTheme.CARD));
         addPageComponent(protoCard);
 
         SurfacePanel ipCard = new SurfacePanel(700, 212, 716, 206);
         ipCard.add(UiTheme.label("Thống kê theo IP đích & Quốc gia (GeoLite2)", 16, 12, 420, 24, 14, UiTheme.WHITE, true));
         styleTable(destIpTable, new int[]{165, 220, 95, 130});
-        JScrollPane iScroll = new JScrollPane(destIpTable);
-        iScroll.setBounds(14, 44, 688, 148);
-        iScroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        iScroll.getViewport().setBackground(UiTheme.CARD);
-        ipCard.add(iScroll);
+        ipCard.add(darkScrollPane(destIpTable, 14, 44, 688, 148, UiTheme.CARD));
         addPageComponent(ipCard);
     }
 
+    /** Dựng vùng dưới cùng: bảng danh sách gói tin bắt được (trái) và khung giải mã chi tiết + Hex Dump (phải). */
     private void addPacketDetailArea() {
         SurfacePanel listCard = new SurfacePanel(264, 434, 720, 442);
         listCard.add(UiTheme.label("Danh sách gói tin (nhấn vào 1 dòng để xem chi tiết)", 16, 12, 440, 24, 14, UiTheme.WHITE, true));
         styleTable(packetTable, new int[]{44, 68, 128, 128, 62, 62, 220});
         packetTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         packetTable.getSelectionModel().addListSelectionListener(e -> {
+            // Chỉ cập nhật khung chi tiết sau khi selection ổn định để tránh lặp lại khi bảng đang cập nhật hoặc người dùng kéo chuột.
             if (!e.getValueIsAdjusting()) {
                 CapturedPacket pkt = packetModel.at(packetTable.getSelectedRow());
                 if (pkt != null) {
@@ -169,11 +175,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
                 }
             }
         });
-        JScrollPane pktScroll = new JScrollPane(packetTable);
-        pktScroll.setBounds(14, 44, 692, 384);
-        pktScroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        pktScroll.getViewport().setBackground(UiTheme.CARD);
-        listCard.add(pktScroll);
+        listCard.add(darkScrollPane(packetTable, 14, 44, 692, 384, UiTheme.CARD));
         addPageComponent(listCard);
 
         SurfacePanel detailCard = new SurfacePanel(1000, 434, 416, 442);
@@ -184,29 +186,33 @@ public final class PacketInspectorFrame extends MonitorFrame {
         detailArea.setFont(new Font("Consolas", Font.PLAIN, 11));
         detailArea.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         detailArea.setText("Chọn một gói tin bên trái để xem thông tin giải mã chi tiết và Hex Dump.");
-        JScrollPane dScroll = new JScrollPane(detailArea);
-        dScroll.setBounds(14, 44, 388, 384);
-        dScroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        detailCard.add(dScroll);
+        detailCard.add(darkScrollPane(detailArea, 14, 44, 388, 384, null));
         addPageComponent(detailCard);
     }
 
-    private void styleTable(JTable table, int[] widths) {
-        table.setBackground(UiTheme.CARD);
-        table.setForeground(UiTheme.WHITE);
-        table.setGridColor(UiTheme.EDGE);
-        table.setRowHeight(26);
-        table.setFont(new Font("Consolas", Font.PLAIN, 11));
-        table.setSelectionBackground(UiTheme.NAV_SELECTED);
-        table.setSelectionForeground(UiTheme.WHITE);
-        table.setShowVerticalLines(false);
-        table.getTableHeader().setBackground(UiTheme.SIDEBAR);
-        table.getTableHeader().setForeground(UiTheme.MUTED);
-        table.getTableHeader().setFont(new Font("Segoe UI", Font.BOLD, 11));
-        table.getTableHeader().setReorderingAllowed(false);
-        for (int i = 0; i < widths.length && i < table.getColumnCount(); i++) {
-            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+    /** Tạo {@link JScrollPane} viền tối đồng nhất cho các bảng và vùng hiển thị văn bản. */
+    private static JScrollPane darkScrollPane(Component view, int x, int y, int w, int h, Color viewportBg) {
+        JScrollPane scroll = new JScrollPane(view);
+        scroll.setBounds(x, y, w, h);
+        scroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
+        if (viewportBg != null) {
+            scroll.getViewport().setBackground(viewportBg);
         }
+        return scroll;
+    }
+
+    /**
+     * Áp dụng giao diện Dark Theme dùng chung qua {@link UiTheme#styleDarkTable}
+     * và gắn renderer riêng để tô màu nổi bật theo tên giao thức (HTTP/DNS/HTTPS/TCP/UDP).
+     */
+    private void styleTable(JTable table, int[] widths) {
+        UiTheme.styleDarkTable(
+                table,
+                26,
+                new Font("Consolas", Font.PLAIN, 11),
+                new Font("Segoe UI", Font.BOLD, 11),
+                widths);
+
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
@@ -226,6 +232,10 @@ public final class PacketInspectorFrame extends MonitorFrame {
         });
     }
 
+    /**
+     * Nạp danh sách card mạng Pcap4J và trạng thái GeoLite2 vào giao diện trên EDT.
+     * Nếu không phát hiện Npcap hoặc card hỗ trợ, hiển thị mục thông báo fallback trong ComboBox.
+     */
     void setInterfaces(List<PacketCaptureService.CaptureInterface> interfaces, String geoStatus) {
         ifaceCombo.removeAllItems();
         if (interfaces == null || interfaces.isEmpty()) {
@@ -238,6 +248,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
         geoLabel.setText("GeoIP: " + geoStatus);
     }
 
+    /** Cập nhật trạng thái bật/tắt nút điều khiển bắt gói, nhãn trạng thái và nhãn GeoIP trên EDT. */
     void showCaptureState(boolean capturing, String statusText, String geoStatus) {
         stopBtn.setEnabled(capturing);
         liveBtn.setEnabled(!capturing);
@@ -249,12 +260,17 @@ public final class PacketInspectorFrame extends MonitorFrame {
         showStatus(capturing ? "Đang giám sát gói tin" : "Sẵn sàng", System.currentTimeMillis());
     }
 
+    /**
+     * Đổ snapshot thống kê giao thức, IP đích và danh sách gói tin mới nhất lên các bảng trên EDT,
+     * đồng thời giữ lại vị trí dòng đang chọn để người dùng không bị mất dấu khi bảng tự làm mới.
+     */
     void showPacketSnapshot(long totalPackets, long totalBytes,
                             List<PacketStatsTracker.ProtocolStat> protos,
                             List<PacketStatsTracker.DestIpStat> destIps,
                             List<CapturedPacket> packets) {
         protoModel.setRows(protos, totalBytes);
         destIpModel.setRows(destIps);
+        // Lưu chỉ số dòng đang chọn trước khi fireTableDataChanged() xóa selection trên JTable.
         int previousRow = packetTable.getSelectedRow();
         packetModel.setRows(packets);
         if (previousRow >= 0 && previousRow < packetModel.getRowCount()) {
@@ -263,24 +279,31 @@ public final class PacketInspectorFrame extends MonitorFrame {
         statusLabel.setText(session.packetStatusSummary(totalPackets, totalBytes));
     }
 
+    /** Mở hộp thoại chọn tệp {@code .pcap} để phân tích ngoại tuyến. */
     private void choosePcapFile() {
-        JFileChooser chooser = new JFileChooser();
-        chooser.setFileFilter(new FileNameExtensionFilter("PCAP Capture (*.pcap)", "pcap"));
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        session.importPcapFile(chooser.getSelectedFile().toPath(), msg ->
-                JOptionPane.showMessageDialog(this, msg, "Đọc tệp .pcap",
-                        msg.startsWith("Lỗi") ? JOptionPane.ERROR_MESSAGE : JOptionPane.INFORMATION_MESSAGE));
+        chooseFileAndRun("PCAP Capture (*.pcap)", "pcap", "Đọc tệp .pcap", session::importPcapFile);
     }
 
+    /** Mở hộp thoại chọn cơ sở dữ liệu MaxMind GeoLite2 ({@code .mmdb}) để phân giải quốc gia theo IP đích. */
     private void chooseGeoMmdb() {
+        chooseFileAndRun("MaxMind GeoLite2 (*.mmdb)", "mmdb", "GeoLite2 Database", session::loadGeoLiteDatabase);
+    }
+
+    /**
+     * Dùng chung hộp thoại {@link JFileChooser} lọc theo phần mở rộng, thực thi tác vụ xử lý tệp
+     * và hiển thị kết quả trả về trên EDT.
+     */
+    private void chooseFileAndRun(String filterDesc, String ext, String dialogTitle,
+                                  BiConsumer<Path, Consumer<String>> action) {
         JFileChooser chooser = new JFileChooser();
-        chooser.setFileFilter(new FileNameExtensionFilter("MaxMind GeoLite2 (*.mmdb)", "mmdb"));
+        chooser.setFileFilter(new FileNameExtensionFilter(filterDesc, ext));
         if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
-        session.loadGeoLiteDatabase(chooser.getSelectedFile().toPath(), msg ->
-                JOptionPane.showMessageDialog(this, msg, "GeoLite2 Database",
+        action.accept(chooser.getSelectedFile().toPath(), msg ->
+                JOptionPane.showMessageDialog(this, msg, dialogTitle,
                         msg.startsWith("Lỗi") ? JOptionPane.ERROR_MESSAGE : JOptionPane.INFORMATION_MESSAGE));
     }
 
+    /** Mô hình bảng thống kê lưu lượng theo giao thức kèm tỷ lệ phần trăm dung lượng. */
     private static final class ProtoTableModel extends AbstractTableModel {
         private static final String[] COLS = {"Giao thức", "Số gói", "Dung lượng", "Tỷ lệ"};
         private List<PacketStatsTracker.ProtocolStat> rows = List.of();
@@ -288,6 +311,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
 
         void setRows(List<PacketStatsTracker.ProtocolStat> next, long totalBytes) {
             this.rows = next == null ? List.of() : new ArrayList<>(next);
+            // Chặn mẫu số tối thiểu bằng 1 để tránh chia cho 0 khi chưa có gói tin nào.
             this.totalBytes = Math.max(1, totalBytes);
             fireTableDataChanged();
         }
@@ -302,6 +326,7 @@ public final class PacketInspectorFrame extends MonitorFrame {
             return switch (col) {
                 case 0 -> s.protocol();
                 case 1 -> s.packets();
+                // Định dạng dung lượng byte sang B / KB / MB / GB dễ đọc.
                 case 2 -> TrafficChart.volume(s.bytes());
                 case 3 -> String.format("%.1f%%", s.bytes() * 100.0 / totalBytes);
                 default -> "";

@@ -23,14 +23,12 @@ import org.pcap4j.core.Pcaps;
 import org.pcap4j.packet.Packet;
 
 /**
- * Dịch vụ bắt gói tin và phân tích giao thức hỗ trợ 3 chế độ vận hành rõ ràng:
- * <ol>
- *   <li><b>Live Pcap4J (Npcap):</b> bắt gói tin trực tiếp từ card mạng qua Pcap4J + bộ lọc BPF.</li>
- *   <li><b>Đọc tệp .pcap ngoại tuyến:</b> đọc trực tiếp tệp capture chuẩn libpcap/Wireshark bằng Java thuần
- *       (chạy được trên mọi máy kể cả khi chưa cài Npcap).</li>
- *   <li><b>Chế độ mô phỏng kiểm thử:</b> sinh các gói tin Ethernet/IPv4/TCP/UDP/HTTP/DNS thật theo chuẩn khung nhị phân
- *       để kiểm tra bộ phân tích, bảng thống kê và tra cứu quốc gia khi máy thử chưa cài Npcap.</li>
- * </ol>
+ * Dịch vụ điều phối trung tâm trong luồng bắt gói tin và phân tích giao thức.
+ * <p>
+ * Vai trò: thu nhận khung gói tin từ 3 nguồn (Pcap4J live qua Npcap, đọc tệp {@code .pcap}
+ * ngoại tuyến thuần Java, và chế độ mô phỏng kiểm thử), chuyển qua {@link ProtocolAnalyzer}
+ * để giải mã thành {@link CapturedPacket}, ghi nhận vào {@link PacketStatsTracker} và phát
+ * sự kiện theo thời gian thực cho giao diện người dùng.
  */
 public final class PacketCaptureService implements AutoCloseable {
     /** Thông tin giao diện mạng hỗ trợ bắt gói tin. */
@@ -52,10 +50,17 @@ public final class PacketCaptureService implements AutoCloseable {
     private volatile boolean capturing;
     private volatile String modeLabel = "Chưa bắt gói tin";
 
+    /** Khởi tạo dịch vụ với bộ tra cứu {@link GeoIpLookup} mặc định và bộ đệm 2000 gói. */
     public PacketCaptureService() {
         this(new GeoIpLookup(), new PacketStatsTracker(2000));
     }
 
+    /**
+     * Khởi tạo dịch vụ bắt gói với bộ tra cứu GeoIP và bộ thống kê được truyền vào.
+     *
+     * @param geoIp bộ tra cứu quốc gia theo IP
+     * @param stats bộ thống kê lưu lượng và bộ đệm gói gần nhất
+     */
     public PacketCaptureService(GeoIpLookup geoIp, PacketStatsTracker stats) {
         this.geoIp = geoIp;
         this.stats = stats;
@@ -77,10 +82,12 @@ public final class PacketCaptureService implements AutoCloseable {
         return modeLabel;
     }
 
+    /** Đăng ký listener nhận từng {@link CapturedPacket} ngay khi vừa phân tích xong. */
     public void addPacketListener(Consumer<CapturedPacket> listener) {
         if (listener != null) packetListeners.add(listener);
     }
 
+    /** Đăng ký listener nhận thông báo trạng thái quá trình bắt/nạp gói tin. */
     public void addStatusListener(Consumer<String> listener) {
         if (listener != null) statusListeners.add(listener);
     }
@@ -95,7 +102,7 @@ public final class PacketCaptureService implements AutoCloseable {
         }
     }
 
-    /** Liệt kê danh sách giao diện mạng khả dụng của Pcap4J (rỗng nếu chưa cài Npcap). */
+    /** Liệt kê danh sách giao diện mạng khả dụng của Pcap4J (trả về rỗng nếu chưa cài Npcap). */
     public static List<CaptureInterface> listPcapInterfaces() {
         try {
             List<PcapNetworkInterface> devs = Pcaps.findAllDevs();
@@ -110,7 +117,12 @@ public final class PacketCaptureService implements AutoCloseable {
         }
     }
 
-    /** Khởi chạy bắt gói tin thực tế bằng Pcap4J (yêu cầu Npcap trên Windows). */
+    /**
+     * Khởi chạy bắt gói tin trực tiếp trên card mạng bằng Pcap4J (yêu cầu Npcap trên Windows).
+     *
+     * @param interfaceName tên định danh giao diện mạng từ {@link #listPcapInterfaces()}
+     * @param bpfFilter     biểu thức lọc BPF tùy chọn (ví dụ {@code "tcp port 80"}, có thể rỗng)
+     */
     public synchronized void startLiveCapture(String interfaceName, String bpfFilter) {
         stop();
         capturing = true;
@@ -122,6 +134,7 @@ public final class PacketCaptureService implements AutoCloseable {
         t.start();
     }
 
+    /** Vòng lặp luồng nền mở {@link PcapHandle} ở chế độ promiscuous, áp dụng bộ lọc BPF và đọc từng gói. */
     private void runPcap4jLoop(String interfaceName, String bpfFilter) {
         PcapHandle handle = null;
         try {
@@ -129,6 +142,7 @@ public final class PacketCaptureService implements AutoCloseable {
             if (nif == null) {
                 throw new IOException("Không tìm thấy giao diện Pcap4J: " + interfaceName);
             }
+            // Snaplen 65536 byte để bắt trọn khung gói; timeout 500ms giúp kiểm tra định kỳ cờ dừng.
             handle = nif.openLive(65536, PcapNetworkInterface.PromiscuousMode.PROMISCUOUS, 500);
             activeHandle = handle;
             if (bpfFilter != null && !bpfFilter.isBlank()) {
@@ -171,9 +185,11 @@ public final class PacketCaptureService implements AutoCloseable {
 
     /**
      * Đọc và phân tích tệp {@code .pcap} chuẩn libpcap (Wireshark) bằng bộ đọc thuần Java,
-     * hoạt động ổn định kể cả trên máy chưa cài đặt Npcap.
+     * hỗ trợ cả little-endian lẫn big-endian (microsecond và nanosecond) mà không cần Npcap.
      *
-     * @return số gói tin đã phân tích thành công
+     * @param pcapPath đường dẫn tới tệp {@code .pcap} chuẩn libpcap
+     * @return số lượng gói tin đã giải mã và ghi nhận thành công
+     * @throws IOException nếu tệp không tồn tại, bị cắt cụt hoặc sai định dạng libpcap
      */
     public int importPcapFile(Path pcapPath) throws IOException {
         if (pcapPath == null || !Files.isRegularFile(pcapPath)) {
@@ -183,40 +199,45 @@ public final class PacketCaptureService implements AutoCloseable {
         modeLabel = "Tệp .pcap: " + pcapPath.getFileName();
         try (InputStream rawIn = Files.newInputStream(pcapPath);
              DataInputStream in = new DataInputStream(rawIn)) {
+            // Đọc Global Header chuẩn libpcap (24 byte đầu tệp).
             byte[] globalHeader = in.readNBytes(24);
             if (globalHeader.length < 24) {
                 throw new IOException("Tệp .pcap không hợp lệ (header < 24 byte).");
             }
+            // Đọc 4 byte đầu theo big-endian để nhận diện thứ tự byte (endianness) và độ phân giải thời gian.
+            int magicBe = ByteBuffer.wrap(globalHeader, 0, 4).order(ByteOrder.BIG_ENDIAN).getInt();
             ByteOrder order;
             boolean nanoTimestamps = false;
-            int magicBe = ByteBuffer.wrap(globalHeader, 0, 4).order(ByteOrder.BIG_ENDIAN).getInt();
             if (magicBe == 0xA1B2C3D4) {
+                // Big-endian, timestamp độ phân giải microsecond.
                 order = ByteOrder.BIG_ENDIAN;
             } else if (magicBe == 0xD4C3B2A1) {
+                // Little-endian (magic 0xA1B2C3D4 đảo byte), microsecond (phổ biến trên x86/Windows).
                 order = ByteOrder.LITTLE_ENDIAN;
             } else if (magicBe == 0xA1B23C4D) {
+                // Big-endian, timestamp độ phân giải nanosecond.
                 order = ByteOrder.BIG_ENDIAN;
                 nanoTimestamps = true;
             } else if (magicBe == 0x4D3CB2A1) {
+                // Little-endian (magic 0xA1B23C4D đảo byte), nanosecond.
                 order = ByteOrder.LITTLE_ENDIAN;
                 nanoTimestamps = true;
             } else {
                 throw new IOException("Định dạng không phải libpcap chuẩn (chỉ hỗ trợ tệp .pcap chuẩn, không phải .pcapng).");
             }
 
+            // Lặp đọc từng bản ghi gói tin: 16 byte Packet Header theo đúng ByteOrder đã nhận diện.
             byte[] pktHeader = new byte[16];
-            while (true) {
-                int read = in.readNBytes(pktHeader, 0, 16);
-                if (read == 0) break;
-                if (read < 16) break;
+            while (in.readNBytes(pktHeader, 0, 16) == 16) {
                 ByteBuffer bb = ByteBuffer.wrap(pktHeader).order(order);
                 long tsSec = Integer.toUnsignedLong(bb.getInt());
                 long tsSub = Integer.toUnsignedLong(bb.getInt());
-                int inclLen = bb.getInt();
-                bb.getInt(); // origLen
+                int inclLen = bb.getInt(); // số byte thực tế được lưu trong tệp
+                bb.getInt();               // origLen: độ dài gốc trên dây mạng (bỏ qua)
                 if (inclLen <= 0 || inclLen > 262_144) break;
                 byte[] frame = in.readNBytes(inclLen);
                 if (frame.length < inclLen) break;
+                // Quy đổi (giây + micro/nanosecond) về epoch milliseconds.
                 long tsMillis = tsSec * 1000L + (nanoTimestamps ? tsSub / 1_000_000L : tsSub / 1000L);
                 CapturedPacket parsed = ProtocolAnalyzer.analyzeRawEthernet(
                         seq.getAndIncrement(), tsMillis, frame, geoIp);
@@ -245,6 +266,7 @@ public final class PacketCaptureService implements AutoCloseable {
         t.start();
     }
 
+    /** Vòng lặp sinh ngẫu nhiên các khung gói tin mẫu và đưa qua {@link ProtocolAnalyzer}. */
     private void runSimulationLoop() {
         Random rnd = new Random();
         String[][] targets = {
@@ -282,7 +304,7 @@ public final class PacketCaptureService implements AutoCloseable {
         }
     }
 
-    /** Dừng phiên bắt gói tin hiện tại và chờ luồng nền kết thúc gọn gàng. */
+    /** Dừng phiên bắt gói tin hiện tại, ngắt handle Pcap4J (nếu có) và chờ luồng nền kết thúc gọn gàng. */
     public synchronized void stop() {
         capturing = false;
         PcapHandle h = activeHandle;
@@ -309,32 +331,35 @@ public final class PacketCaptureService implements AutoCloseable {
         }
     }
 
+    /** Xóa toàn bộ dữ liệu thống kê và đặt lại bộ đếm số thứ tự gói tin về 1. */
     public void clear() {
         stats.clear();
         seq.set(1);
     }
 
+    /** Dừng bắt gói và giải phóng tài nguyên cơ sở dữ liệu GeoIP. */
     @Override
     public void close() {
         stop();
         geoIp.close();
     }
 
+    /** Ghi nhận gói tin vào thống kê và thông báo tới tất cả listener đã đăng ký. */
     private void emit(CapturedPacket packet) {
         if (packet == null) return;
         stats.record(packet);
-        for (Consumer<CapturedPacket> listener : packetListeners) {
-            try {
-                listener.accept(packet);
-            } catch (RuntimeException ignored) {
-            }
-        }
+        dispatch(packetListeners, packet);
     }
 
     private void notifyStatus(String text) {
-        for (Consumer<String> listener : statusListeners) {
+        dispatch(statusListeners, text);
+    }
+
+    /** Phát giá trị tới danh sách listener và cô lập ngoại lệ của từng listener. */
+    private static <T> void dispatch(List<Consumer<T>> listeners, T value) {
+        for (Consumer<T> listener : listeners) {
             try {
-                listener.accept(text);
+                listener.accept(value);
             } catch (RuntimeException ignored) {
             }
         }
@@ -342,27 +367,31 @@ public final class PacketCaptureService implements AutoCloseable {
 
     // --- Các hàm dựng khung Ethernet/IPv4 nhị phân chuẩn phục vụ chế độ kiểm thử và unit test ---
 
+    /** Tạo khung Ethernet/IPv4/TCP mang yêu cầu HTTP GET mẫu tới {@code host}. */
     public static byte[] buildSampleHttpFrame(String srcIp, int srcPort, String dstIp, int dstPort, String host) {
         byte[] payload = ("GET /index.html HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: NetMonitor/1.0\r\n\r\n")
                 .getBytes(StandardCharsets.ISO_8859_1);
-        return buildEthernetIpv4Tcp(srcIp, srcPort, dstIp, dstPort, 0x18, payload); // PSH + ACK
+        return buildEthernetIpv4Tcp(srcIp, srcPort, dstIp, dstPort, 0x18, payload); // 0x18 = cờ PSH + ACK
     }
 
+    /** Tạo khung Ethernet/IPv4/TCP với payload giả lập dài {@code payloadLen} byte. */
     public static byte[] buildSampleTcpFrame(String srcIp, int srcPort, String dstIp, int dstPort, int payloadLen) {
         byte[] payload = new byte[payloadLen];
         for (int i = 0; i < payloadLen; i++) payload[i] = (byte) (0x41 + (i % 26));
         return buildEthernetIpv4Tcp(srcIp, srcPort, dstIp, dstPort, 0x18, payload);
     }
 
+    /** Tạo khung Ethernet/IPv4/UDP chứa truy vấn DNS chuẩn (RFC 1035, bản ghi A) cho tên miền chỉ định. */
     public static byte[] buildSampleDnsFrame(String srcIp, int srcPort, String dstIp, String domain) {
         java.io.ByteArrayOutputStream dns = new java.io.ByteArrayOutputStream();
-        // Header DNS 12 byte: ID=0x1234, Flags=0x0100 (standard query), QDCOUNT=1
+        // Header DNS 12 byte: ID=0x1234, Flags=0x0100 (Standard Query), QDCOUNT=1, các count khác=0.
         dns.write(0x12); dns.write(0x34);
         dns.write(0x01); dns.write(0x00);
         dns.write(0x00); dns.write(0x01);
         dns.write(0x00); dns.write(0x00);
         dns.write(0x00); dns.write(0x00);
         dns.write(0x00); dns.write(0x00);
+        // Mã hóa QNAME theo từng nhãn: [độ dài 1 byte][chuỗi ASCII], kết thúc bằng byte 0x00.
         for (String label : domain.split("\\.")) {
             byte[] b = label.getBytes(StandardCharsets.US_ASCII);
             dns.write(b.length);
@@ -374,6 +403,7 @@ public final class PacketCaptureService implements AutoCloseable {
         return buildEthernetIpv4Udp(srcIp, srcPort, dstIp, 53, dns.toByteArray());
     }
 
+    /** Tạo khung Ethernet/IPv4/UDP với payload rỗng dài {@code payloadLen} byte. */
     public static byte[] buildSampleUdpFrame(String srcIp, int srcPort, String dstIp, int dstPort, int payloadLen) {
         byte[] payload = new byte[payloadLen];
         return buildEthernetIpv4Udp(srcIp, srcPort, dstIp, dstPort, payload);
@@ -381,38 +411,42 @@ public final class PacketCaptureService implements AutoCloseable {
 
     private static byte[] buildEthernetIpv4Tcp(String srcIp, int srcPort, String dstIp, int dstPort,
                                                 int tcpFlags, byte[] payload) {
-        int totalLen = 14 + 20 + 20 + payload.length;
-        byte[] frame = new byte[totalLen];
-        frame[12] = 0x08; frame[13] = 0x00; // IPv4
-        writeIpv4Header(frame, 14, 20 + 20 + payload.length, 6, srcIp, dstIp);
+        byte[] frame = initEthernetIpv4Frame(20, payload.length, 6, srcIp, dstIp, srcPort, dstPort);
         int tcp = 34;
-        frame[tcp] = (byte) (srcPort >>> 8); frame[tcp + 1] = (byte) srcPort;
-        frame[tcp + 2] = (byte) (dstPort >>> 8); frame[tcp + 3] = (byte) dstPort;
-        frame[tcp + 12] = (byte) 0x50; // data offset = 5 (20 bytes)
+        frame[tcp + 12] = (byte) 0x50; // Data Offset = 5 word (20 byte header TCP)
         frame[tcp + 13] = (byte) tcpFlags;
         System.arraycopy(payload, 0, frame, tcp + 20, payload.length);
         return frame;
     }
 
     private static byte[] buildEthernetIpv4Udp(String srcIp, int srcPort, String dstIp, int dstPort, byte[] payload) {
-        int totalLen = 14 + 20 + 8 + payload.length;
-        byte[] frame = new byte[totalLen];
-        frame[12] = 0x08; frame[13] = 0x00; // IPv4
-        writeIpv4Header(frame, 14, 20 + 8 + payload.length, 17, srcIp, dstIp);
+        byte[] frame = initEthernetIpv4Frame(8, payload.length, 17, srcIp, dstIp, srcPort, dstPort);
         int udp = 34;
-        int udpLen = 8 + payload.length;
-        frame[udp] = (byte) (srcPort >>> 8); frame[udp + 1] = (byte) srcPort;
-        frame[udp + 2] = (byte) (dstPort >>> 8); frame[udp + 3] = (byte) dstPort;
-        frame[udp + 4] = (byte) (udpLen >>> 8); frame[udp + 5] = (byte) udpLen;
+        writeU16(frame, udp + 4, 8 + payload.length); // trường UDP Length
         System.arraycopy(payload, 0, frame, udp + 8, payload.length);
         return frame;
     }
 
+    /**
+     * Khởi tạo bộ khung chung gồm 14B Ethernet II (EtherType 0x0800 IPv4), 20B IPv4 header
+     * và 4 byte đầu (srcPort, dstPort) tại offset 34 của tầng giao vận TCP/UDP.
+     */
+    private static byte[] initEthernetIpv4Frame(int l4HeaderLen, int payloadLen, int proto,
+                                                String srcIp, String dstIp, int srcPort, int dstPort) {
+        int ipTotalLen = 20 + l4HeaderLen + payloadLen;
+        byte[] frame = new byte[14 + ipTotalLen];
+        writeU16(frame, 12, 0x0800); // EtherType = IPv4
+        writeIpv4Header(frame, 14, ipTotalLen, proto, srcIp, dstIp);
+        writeU16(frame, 34, srcPort);
+        writeU16(frame, 36, dstPort);
+        return frame;
+    }
+
+    /** Ghi IPv4 header chuẩn 20 byte (IHL=5, TTL=64) vào mảng khung tại {@code offset}. */
     private static void writeIpv4Header(byte[] frame, int offset, int ipTotalLen, int proto,
                                         String srcIp, String dstIp) {
-        frame[offset] = 0x45; // IPv4, IHL=5 (20 bytes)
-        frame[offset + 2] = (byte) (ipTotalLen >>> 8);
-        frame[offset + 3] = (byte) ipTotalLen;
+        frame[offset] = 0x45; // Version=4, IHL=5 (20 byte)
+        writeU16(frame, offset + 2, ipTotalLen);
         frame[offset + 8] = 64; // TTL
         frame[offset + 9] = (byte) proto;
         try {
@@ -422,5 +456,11 @@ public final class PacketCaptureService implements AutoCloseable {
             System.arraycopy(dst, 0, frame, offset + 16, 4);
         } catch (Exception ignored) {
         }
+    }
+
+    /** Ghi giá trị số nguyên 16-bit không dấu (big-endian) vào mảng byte tại {@code offset}. */
+    private static void writeU16(byte[] buf, int offset, int value) {
+        buf[offset] = (byte) (value >>> 8);
+        buf[offset + 1] = (byte) value;
     }
 }

@@ -25,9 +25,14 @@ import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 
 /**
- * Màn hình Cảnh báo & Phát hiện bất thường (Hướng cải tiến 2):
- * cấu hình ngưỡng băng thông, phát hiện quét port theo cửa sổ thời gian, quản lý danh sách IP đen,
- * bật/tắt thông báo SystemTray & Telegram Bot API, và theo dõi nhật ký cảnh báo thời gian thực.
+ * Màn hình Cảnh báo &amp; Phát hiện bất thường (Hướng cải tiến 2).
+ * <p>
+ * Gồm 3 vùng chức năng chính trên bố cục 1440x900:
+ * <ul>
+ *   <li>Thẻ cấu hình quy tắc cảnh báo băng thông, phát hiện quét port theo cửa sổ thời gian và kênh thông báo (SystemTray, Telegram Bot API).</li>
+ *   <li>Thẻ quản lý danh sách IP đen (Blacklist) hỗ trợ IP đơn, tiền tố {@code *} và CIDR.</li>
+ *   <li>Thẻ nhật ký cảnh báo thời gian thực cho phép đánh dấu đã đọc hoặc xóa nhật ký.</li>
+ * </ul>
  */
 public final class AlertsFrame extends MonitorFrame {
     private final JCheckBox bwEnabled = darkCheckBox("Cảnh báo băng thông", true);
@@ -55,6 +60,7 @@ public final class AlertsFrame extends MonitorFrame {
     private final JTable alertTable = new JTable(tableModel);
     private final JLabel alertCountLabel = UiTheme.label("0 cảnh báo", 0, 0, 260, 24, 13, UiTheme.MUTED, false);
 
+    /** Khởi tạo màn hình Cảnh báo &amp; Bảo mật và nạp cấu hình ban đầu từ {@link MonitorSession}. */
     AlertsFrame(MonitorSession session) {
         super(session, "Alerts & Security", 4, 1440, 900);
         addConfigPanel();
@@ -63,6 +69,7 @@ public final class AlertsFrame extends MonitorFrame {
         loadConfig(session.alertConfig());
     }
 
+    /** Dựng thẻ trên cùng: cấu hình ngưỡng băng thông, quét port, SystemTray, Telegram Bot và các nút kiểm thử. */
     private void addConfigPanel() {
         SurfacePanel card = new SurfacePanel(264, 88, 1152, 174);
         card.add(UiTheme.label("Quy tắc cảnh báo & Kênh thông báo", 20, 12, 360, 24, 15, UiTheme.WHITE, true));
@@ -148,6 +155,7 @@ public final class AlertsFrame extends MonitorFrame {
         addPageComponent(card);
     }
 
+    /** Dựng thẻ bên trái: bật/tắt lọc và thêm/xóa địa chỉ IP, tiền tố hoặc dải CIDR trong danh sách đen. */
     private void addBlacklistPanel() {
         SurfacePanel card = new SurfacePanel(264, 278, 340, 598);
         card.add(UiTheme.label("Danh sách IP đen (Blacklist)", 18, 16, 280, 26, 15, UiTheme.WHITE, true));
@@ -207,6 +215,7 @@ public final class AlertsFrame extends MonitorFrame {
         addPageComponent(card);
     }
 
+    /** Dựng thẻ bên phải: hiển thị bảng nhật ký cảnh báo thời gian thực và các nút thao tác nhật ký. */
     private void addAlertsLogPanel() {
         SurfacePanel card = new SurfacePanel(620, 278, 796, 598);
         card.add(UiTheme.label("Nhật ký cảnh báo & bất thường", 18, 16, 300, 26, 15, UiTheme.WHITE, true));
@@ -237,33 +246,29 @@ public final class AlertsFrame extends MonitorFrame {
         addPageComponent(card);
     }
 
+    /**
+     * Áp dụng giao diện Dark Theme dùng chung qua {@link UiTheme#styleDarkTable}
+     * và gắn renderer riêng để tô màu mức độ cảnh báo (CRITICAL/WARNING/INFO) và làm mờ dòng đã đọc.
+     */
     private void styleTable() {
-        alertTable.setBackground(UiTheme.CARD);
-        alertTable.setForeground(UiTheme.WHITE);
-        alertTable.setGridColor(UiTheme.EDGE);
-        alertTable.setRowHeight(32);
-        alertTable.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        alertTable.setSelectionBackground(UiTheme.NAV_SELECTED);
-        alertTable.setSelectionForeground(UiTheme.WHITE);
-        alertTable.setShowVerticalLines(false);
-        alertTable.getTableHeader().setBackground(UiTheme.SIDEBAR);
-        alertTable.getTableHeader().setForeground(UiTheme.MUTED);
-        alertTable.getTableHeader().setFont(new Font("Segoe UI", Font.BOLD, 12));
-        alertTable.getTableHeader().setReorderingAllowed(false);
+        UiTheme.styleDarkTable(
+                alertTable,
+                32,
+                new Font("Segoe UI", Font.PLAIN, 12),
+                new Font("Segoe UI", Font.BOLD, 12),
+                new int[]{82, 96, 140, 125, 320});
 
-        int[] widths = {82, 96, 140, 125, 320};
-        for (int i = 0; i < widths.length; i++) {
-            alertTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        }
         alertTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
                                                            boolean focus, int row, int col) {
                 Component c = super.getTableCellRendererComponent(t, value, selected, focus, row, col);
+                // Tô nền xen kẽ giữa các dòng chẵn/lẻ khi không được chọn để dễ dò theo hàng ngang.
                 c.setBackground(selected ? UiTheme.NAV_SELECTED
                         : (row % 2 == 0 ? UiTheme.CARD : new Color(20, 32, 52)));
                 AlertEvent ev = tableModel.at(row);
                 if (col == 1 && ev != null) {
+                    // Cột mức độ dùng màu nhấn mạnh và chữ đậm theo mức độ nghiêm trọng.
                     c.setForeground(switch (ev.severity()) {
                         case CRITICAL -> UiTheme.RED;
                         case WARNING -> UiTheme.AMBER;
@@ -271,6 +276,7 @@ public final class AlertsFrame extends MonitorFrame {
                     });
                     setFont(getFont().deriveFont(Font.BOLD));
                 } else {
+                    // Cảnh báo chưa đọc hiển thị chữ trắng sáng; đã đọc chuyển sang chữ mờ.
                     c.setForeground(ev != null && !ev.acknowledged() ? UiTheme.WHITE : UiTheme.MUTED);
                 }
                 setHorizontalAlignment(col == 0 || col == 1 ? SwingConstants.CENTER : SwingConstants.LEFT);
@@ -280,9 +286,11 @@ public final class AlertsFrame extends MonitorFrame {
         });
     }
 
+    /** Nạp các giá trị từ {@link AlertConfig} lên các ô nhập liệu và danh sách IP đen trên giao diện. */
     void loadConfig(AlertConfig cfg) {
         if (cfg == null) return;
         bwEnabled.setSelected(cfg.bandwidthEnabled());
+        // Định dạng số thực theo Locale.ROOT (dấu chấm thập phân) để parse ổn định ở mọi cấu hình vùng Windows.
         downThreshold.setText(String.format(Locale.ROOT, "%.1f", cfg.maxDownloadMBps()));
         upThreshold.setText(String.format(Locale.ROOT, "%.1f", cfg.maxUploadMBps()));
         usageThreshold.setText(String.format(Locale.ROOT, "%.1f", cfg.maxUsagePercent()));
@@ -302,6 +310,10 @@ public final class AlertsFrame extends MonitorFrame {
         }
     }
 
+    /**
+     * Cập nhật bảng nhật ký cảnh báo, số lượng cảnh báo chưa đọc và thanh trạng thái ở cuối màn hình.
+     * Được {@link MonitorSession} gọi trên Event Dispatch Thread (EDT) để đảm bảo an toàn luồng Swing.
+     */
     void showAlerts(List<AlertEvent> alerts, int unread) {
         tableModel.setRows(alerts);
         alertCountLabel.setText(alerts.size() + " cảnh báo (" + unread + " chưa đọc)");
@@ -310,6 +322,10 @@ public final class AlertsFrame extends MonitorFrame {
         showStatus(unread > 0 ? "Có " + unread + " cảnh báo mới" : "Đang giám sát", latestTs);
     }
 
+    /**
+     * Đọc, kiểm tra tính hợp lệ của các ngưỡng số do người dùng nhập và lưu {@link AlertConfig} mới vào phiên làm việc.
+     * Bắt lỗi định dạng số hoặc giá trị ngoài miền hợp lệ để báo hộp thoại nhắc người dùng sửa lại.
+     */
     private void saveConfig() {
         try {
             double down = Double.parseDouble(downThreshold.getText().trim());
@@ -329,20 +345,24 @@ public final class AlertsFrame extends MonitorFrame {
             notifyFeedback.setText("Đã lưu cấu hình cảnh báo thành công.");
             notifyFeedback.setForeground(UiTheme.GREEN);
         } catch (IllegalArgumentException ex) {
+            // NumberFormatException cũng kế thừa IllegalArgumentException nên xử lý chung cho cả lỗi nhập chữ và lỗi ngưỡng âm.
             JOptionPane.showMessageDialog(this, "Giá trị cấu hình không hợp lệ: " + ex.getMessage(),
                     "Lỗi cấu hình", JOptionPane.ERROR_MESSAGE);
         }
     }
 
+    /** Gửi tin nhắn kiểm tra cấu hình Telegram Bot API bất đồng bộ và hiển thị kết quả phản hồi trên EDT. */
     private void runTelegramTest() {
         notifyFeedback.setText("Đang gửi tin nhắn thử tới Telegram Bot API...");
         notifyFeedback.setForeground(UiTheme.AMBER);
         session.testTelegram(telegramToken.getText().trim(), telegramChatId.getText().trim(), result -> {
+            // Callback được MonitorSession điều phối về EDT nên cập nhật JLabel trực tiếp an toàn.
             notifyFeedback.setText(result);
             notifyFeedback.setForeground(result.contains("thành công") ? UiTheme.GREEN : UiTheme.RED);
         });
     }
 
+    /** Tạo checkbox nền trong suốt phù hợp với thẻ Dark Theme. */
     private static JCheckBox darkCheckBox(String text, boolean selected) {
         JCheckBox cb = new JCheckBox(text, selected);
         cb.setOpaque(false);
@@ -352,11 +372,13 @@ public final class AlertsFrame extends MonitorFrame {
         return cb;
     }
 
+    /** Mô hình dữ liệu cho bảng nhật ký cảnh báo thời gian thực. */
     private static final class AlertTableModel extends AbstractTableModel {
         private static final String[] COLS = {"Thời gian", "Mức độ", "Loại", "IP / Nguồn", "Nội dung"};
         private List<AlertEvent> rows = List.of();
 
         void setRows(List<AlertEvent> next) {
+            // Sao chép danh sách để tách khỏi luồng ghi ở backend trước khi thông báo JTable vẽ lại.
             this.rows = next == null ? List.of() : new ArrayList<>(next);
             fireTableDataChanged();
         }
