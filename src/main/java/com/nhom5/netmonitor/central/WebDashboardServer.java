@@ -25,12 +25,20 @@ import java.util.concurrent.Executors;
 /**
  * Máy chủ Web Dashboard thời gian thực tích hợp dựa trên {@link HttpServer} ({@code com.sun.net.httpserver}).
  * <p>
- * Cho phép mở trực tiếp trên trình duyệt máy tính hoặc điện thoại cùng mạng LAN để theo dõi trạng thái
- * nhiều máy/Agent đang gửi số liệu về Server, xem biểu đồ băng thông thời gian thực, xem cảnh báo bất thường
- * và tải xuống báo cáo Excel (.xlsx) / PDF (.pdf).
+ * <b>Công nghệ sử dụng:</b> {@code HttpServer} chuẩn của JDK xử lý đa luồng, {@link Gson} tuần tự hóa JSON,
+ * {@link CentralDatabase} (SQLite JDBC) làm nguồn dữ liệu và {@link ReportExporter} (Apache POI / OpenPDF)
+ * để xuất báo cáo trực tuyến.
+ * <p>
+ * <b>Luồng dữ liệu &amp; định tuyến:</b> Trình duyệt trên máy chủ hoặc điện thoại trong mạng LAN truy cập
+ * trang HTML tĩnh tại {@code /}; mã JavaScript định kỳ 2 giây gọi {@code /api/summary}, {@code /api/agents},
+ * {@code /api/alerts}, {@code /api/history} để cập nhật KPI, biểu đồ Canvas và tải tệp Excel/PDF qua
+ * {@code /api/export/excel}, {@code /api/export/pdf}.
  */
 public final class WebDashboardServer implements AutoCloseable {
     private static final Gson GSON = new GsonBuilder().create();
+    private static final String JSON_CONTENT_TYPE = "application/json; charset=UTF-8";
+    private static final String XLSX_CONTENT_TYPE =
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     private final CentralDatabase database;
     private final long offlineThresholdMillis;
@@ -38,22 +46,35 @@ public final class WebDashboardServer implements AutoCloseable {
     private ExecutorService executor;
     private int boundPort = -1;
 
+    @FunctionalInterface
+    private interface SqlEndpointHandler {
+        void handle(HttpExchange exchange) throws IOException, SQLException;
+    }
+
+    /** Khởi tạo Web Dashboard với ngưỡng ngoại tuyến mặc định ({@link CentralDatabase#DEFAULT_OFFLINE_THRESHOLD_MILLIS}). */
     public WebDashboardServer(CentralDatabase database) {
         this(database, CentralDatabase.DEFAULT_OFFLINE_THRESHOLD_MILLIS);
     }
 
+    /** Khởi tạo Web Dashboard gắn với {@link CentralDatabase} và ngưỡng ngoại tuyến tùy chỉnh. */
     public WebDashboardServer(CentralDatabase database, long offlineThresholdMillis) {
         this.database = Objects.requireNonNull(database, "database không được null");
         this.offlineThresholdMillis = offlineThresholdMillis;
     }
 
-    /** Khởi động Web Dashboard trên cổng {@code port} (0 để hệ điều hành chọn cổng trống). */
+    /**
+     * Khởi động HTTP Server và đăng ký toàn bộ các route Web Dashboard &amp; REST API trên cổng {@code port}.
+     *
+     * @param port cổng lắng nghe (truyền {@code 0} để hệ điều hành tự cấp cổng trống)
+     * @return số cổng thực tế máy chủ đang lắng nghe
+     */
     public synchronized int start(int port) throws IOException {
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("Cổng Web phải từ 0 đến 65535");
         }
         stop();
         HttpServer http = HttpServer.create(new InetSocketAddress(port), 0);
+        // Dùng pool 4 daemon thread để phục vụ đồng thời các trình duyệt trong LAN mà không giữ tiến trình JVM khi thoát
         ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "web-dashboard");
             t.setDaemon(true);
@@ -61,13 +82,14 @@ public final class WebDashboardServer implements AutoCloseable {
         });
         http.setExecutor(pool);
 
+        // Định tuyến trang giao diện chính và các API JSON / tải báo cáo của HttpServer
         http.createContext("/", this::handleRoot);
-        http.createContext("/api/summary", this::handleSummary);
-        http.createContext("/api/agents", this::handleAgents);
-        http.createContext("/api/history", this::handleHistory);
-        http.createContext("/api/alerts", this::handleAlerts);
-        http.createContext("/api/export/excel", this::handleExportExcel);
-        http.createContext("/api/export/pdf", this::handleExportPdf);
+        http.createContext("/api/summary", ex -> runSqlEndpoint(ex, this::handleSummary));
+        http.createContext("/api/agents", ex -> runSqlEndpoint(ex, this::handleAgents));
+        http.createContext("/api/history", ex -> runSqlEndpoint(ex, this::handleHistory));
+        http.createContext("/api/alerts", ex -> runSqlEndpoint(ex, this::handleAlerts));
+        http.createContext("/api/export/excel", ex -> runSqlEndpoint(ex, this::handleExportExcel));
+        http.createContext("/api/export/pdf", ex -> runSqlEndpoint(ex, this::handleExportPdf));
 
         http.start();
         this.server = http;
@@ -76,14 +98,17 @@ public final class WebDashboardServer implements AutoCloseable {
         return boundPort;
     }
 
+    /** Kiểm tra máy chủ HTTP Dashboard có đang chạy hay không. */
     public synchronized boolean isRunning() {
         return server != null;
     }
 
+    /** Trả về cổng HTTP đang mở (hoặc {@code -1} nếu máy chủ chưa khởi động). */
     public synchronized int port() {
         return boundPort;
     }
 
+    /** Dừng máy chủ HTTP và giải phóng thread pool phục vụ kết nối. */
     public synchronized void stop() {
         if (server != null) {
             server.stop(0);
@@ -101,7 +126,7 @@ public final class WebDashboardServer implements AutoCloseable {
         stop();
     }
 
-    /** Liệt kê danh sách URL có thể truy cập từ trình duyệt máy này hoặc điện thoại cùng mạng LAN. */
+    /** Liệt kê danh sách URL IPv4 có thể truy cập từ trình duyệt cục bộ hoặc điện thoại cùng mạng LAN. */
     public static List<String> listAccessibleUrls(int port) {
         List<String> urls = new ArrayList<>();
         urls.add("http://localhost:" + port);
@@ -115,10 +140,12 @@ public final class WebDashboardServer implements AutoCloseable {
                 }
             }
         } catch (Exception ignored) {
+            // Bỏ qua card mạng không truy vấn được IP để tránh làm gián đoạn khởi động UI
         }
         return urls;
     }
 
+    /** Phục vụ trang HTML Dashboard tại đường dẫn gốc {@code /} (chỉ chấp nhận phương thức GET). */
     private void handleRoot(HttpExchange ex) throws IOException {
         if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
             sendText(ex, 405, "text/plain; charset=UTF-8", "Method Not Allowed");
@@ -127,94 +154,90 @@ public final class WebDashboardServer implements AutoCloseable {
         sendText(ex, 200, "text/html; charset=UTF-8", DASHBOARD_HTML);
     }
 
-    private void handleSummary(HttpExchange ex) throws IOException {
+    /** Bọc xử lý ngoại lệ SQLite chung cho các endpoint API, trả về HTTP 500 JSON khi truy vấn lỗi. */
+    private void runSqlEndpoint(HttpExchange ex, SqlEndpointHandler handler) throws IOException {
         try {
-            long now = System.currentTimeMillis();
-            List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
-            List<AlertEvent> alerts = database.listAlerts(100);
-            long online = agents.stream().filter(AgentStatus::online).count();
-            double totalDown = agents.stream().filter(AgentStatus::online)
-                    .mapToDouble(AgentStatus::recvBytesPerSec).sum();
-            double totalUp = agents.stream().filter(AgentStatus::online)
-                    .mapToDouble(AgentStatus::sentBytesPerSec).sum();
-            long unreadAlerts = alerts.stream().filter(a -> !a.acknowledged()).count();
-
-            JsonObject obj = new JsonObject();
-            obj.addProperty("timestamp", now);
-            obj.addProperty("totalAgents", agents.size());
-            obj.addProperty("onlineAgents", online);
-            obj.addProperty("totalDownBytesPerSec", totalDown);
-            obj.addProperty("totalUpBytesPerSec", totalUp);
-            obj.addProperty("totalAlerts", alerts.size());
-            obj.addProperty("unreadAlerts", unreadAlerts);
-            sendText(ex, 200, "application/json; charset=UTF-8", GSON.toJson(obj));
+            handler.handle(ex);
         } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
+            sendText(ex, 500, JSON_CONTENT_TYPE, errorJson(err.getMessage()));
         }
     }
 
-    private void handleAgents(HttpExchange ex) throws IOException {
-        try {
-            List<AgentStatus> agents = database.listAgents(System.currentTimeMillis(), offlineThresholdMillis);
-            sendText(ex, 200, "application/json; charset=UTF-8", GSON.toJson(agents));
-        } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
-        }
+    /** Trả về JSON tổng hợp các chỉ số KPI toàn hệ thống ({@code /api/summary}). */
+    private void handleSummary(HttpExchange ex) throws IOException, SQLException {
+        long now = System.currentTimeMillis();
+        List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
+        List<AlertEvent> alerts = database.listAlerts(100);
+        long online = agents.stream().filter(AgentStatus::online).count();
+        double totalDown = agents.stream().filter(AgentStatus::online)
+                .mapToDouble(AgentStatus::recvBytesPerSec).sum();
+        double totalUp = agents.stream().filter(AgentStatus::online)
+                .mapToDouble(AgentStatus::sentBytesPerSec).sum();
+        long unreadAlerts = alerts.stream().filter(a -> !a.acknowledged()).count();
+
+        JsonObject obj = new JsonObject();
+        obj.addProperty("timestamp", now);
+        obj.addProperty("totalAgents", agents.size());
+        obj.addProperty("onlineAgents", online);
+        obj.addProperty("totalDownBytesPerSec", totalDown);
+        obj.addProperty("totalUpBytesPerSec", totalUp);
+        obj.addProperty("totalAlerts", alerts.size());
+        obj.addProperty("unreadAlerts", unreadAlerts);
+        sendJson(ex, obj);
     }
 
-    private void handleHistory(HttpExchange ex) throws IOException {
-        try {
-            String query = ex.getRequestURI().getRawQuery();
-            String agentId = queryParam(query, "agentId");
-            int minutes = parseInt(queryParam(query, "minutes"), 15, 1, 1440);
-            long since = System.currentTimeMillis() - minutes * 60_000L;
-            List<AgentStatus.MetricRecord> history = database.getHistory(agentId, since, 600);
-            sendText(ex, 200, "application/json; charset=UTF-8", GSON.toJson(history));
-        } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
-        }
+    /** Trả về danh sách JSON trạng thái các máy/Agent ({@code /api/agents}). */
+    private void handleAgents(HttpExchange ex) throws IOException, SQLException {
+        List<AgentStatus> agents = database.listAgents(System.currentTimeMillis(), offlineThresholdMillis);
+        sendJson(ex, agents);
     }
 
-    private void handleAlerts(HttpExchange ex) throws IOException {
-        try {
-            List<AlertEvent> alerts = database.listAlerts(100);
-            sendText(ex, 200, "application/json; charset=UTF-8", GSON.toJson(alerts));
-        } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
-        }
+    /** Trả về JSON lịch sử băng thông của máy được chọn theo tham số {@code agentId} và {@code minutes} ({@code /api/history}). */
+    private void handleHistory(HttpExchange ex) throws IOException, SQLException {
+        String query = ex.getRequestURI().getRawQuery();
+        String agentId = queryParam(query, "agentId");
+        int minutes = parseInt(queryParam(query, "minutes"), 15, 1, 1440);
+        long since = System.currentTimeMillis() - minutes * 60_000L;
+        List<AgentStatus.MetricRecord> history = database.getHistory(agentId, since, 600);
+        sendJson(ex, history);
     }
 
-    private void handleExportExcel(HttpExchange ex) throws IOException {
-        try {
-            long now = System.currentTimeMillis();
-            List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
-            List<AgentStatus.MetricRecord> history = database.getHistory(null, now - 60 * 60_000L, 2000);
-            List<AlertEvent> alerts = database.listAlerts(200);
-            byte[] data = ReportExporter.exportExcelToBytes(agents, history, alerts);
-            ex.getResponseHeaders().set("Content-Type",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-            ex.getResponseHeaders().set("Content-Disposition",
-                    "attachment; filename=\"netmonitor-report.xlsx\"");
-            sendBytes(ex, 200, data);
-        } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
-        }
+    /** Trả về JSON danh sách tối đa 100 cảnh báo bất thường mới nhất ({@code /api/alerts}). */
+    private void handleAlerts(HttpExchange ex) throws IOException, SQLException {
+        sendJson(ex, database.listAlerts(100));
     }
 
-    private void handleExportPdf(HttpExchange ex) throws IOException {
-        try {
-            long now = System.currentTimeMillis();
-            List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
-            List<AgentStatus.MetricRecord> history = database.getHistory(null, now - 60 * 60_000L, 500);
-            List<AlertEvent> alerts = database.listAlerts(100);
-            byte[] data = ReportExporter.exportPdfToBytes(agents, history, alerts);
-            ex.getResponseHeaders().set("Content-Type", "application/pdf");
-            ex.getResponseHeaders().set("Content-Disposition",
-                    "attachment; filename=\"netmonitor-report.pdf\"");
-            sendBytes(ex, 200, data);
-        } catch (SQLException err) {
-            sendText(ex, 500, "application/json; charset=UTF-8", errorJson(err.getMessage()));
-        }
+    /** Xuất báo cáo Excel 1 giờ gần nhất trong RAM và stream trực tiếp về trình duyệt ({@code /api/export/excel}). */
+    private void handleExportExcel(HttpExchange ex) throws IOException, SQLException {
+        long now = System.currentTimeMillis();
+        List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
+        List<AgentStatus.MetricRecord> history = database.getHistory(null, now - 60 * 60_000L, 2000);
+        List<AlertEvent> alerts = database.listAlerts(200);
+        byte[] data = ReportExporter.exportExcelToBytes(agents, history, alerts);
+        sendAttachment(ex, XLSX_CONTENT_TYPE, "netmonitor-report.xlsx", data);
+    }
+
+    /** Xuất báo cáo PDF 1 giờ gần nhất trong RAM và stream trực tiếp về trình duyệt ({@code /api/export/pdf}). */
+    private void handleExportPdf(HttpExchange ex) throws IOException, SQLException {
+        long now = System.currentTimeMillis();
+        List<AgentStatus> agents = database.listAgents(now, offlineThresholdMillis);
+        List<AgentStatus.MetricRecord> history = database.getHistory(null, now - 60 * 60_000L, 500);
+        List<AlertEvent> alerts = database.listAlerts(100);
+        byte[] data = ReportExporter.exportPdfToBytes(agents, history, alerts);
+        sendAttachment(ex, "application/pdf", "netmonitor-report.pdf", data);
+    }
+
+    /** Tuần tự hóa đối tượng Java sang chuỗi JSON bằng Gson và gửi phản hồi HTTP 200. */
+    private static void sendJson(HttpExchange ex, Object payload) throws IOException {
+        sendText(ex, 200, JSON_CONTENT_TYPE, GSON.toJson(payload));
+    }
+
+    /** Thiết lập header tải xuống ({@code Content-Disposition: attachment}) và stream mảng byte tệp Excel/PDF. */
+    private static void sendAttachment(HttpExchange ex, String contentType, String filename, byte[] data)
+            throws IOException {
+        ex.getResponseHeaders().set("Content-Type", contentType);
+        ex.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+        sendBytes(ex, 200, data);
     }
 
     private static void sendText(HttpExchange ex, int status, String contentType, String body) throws IOException {
@@ -236,6 +259,7 @@ public final class WebDashboardServer implements AutoCloseable {
         return GSON.toJson(obj);
     }
 
+    /** Tách và giải mã URL cho một tham số truy vấn từ chuỗi {@code rawQuery}. */
     private static String queryParam(String query, String key) {
         if (query == null || query.isBlank()) return null;
         for (String pair : query.split("&")) {
@@ -247,6 +271,7 @@ public final class WebDashboardServer implements AutoCloseable {
         return null;
     }
 
+    /** Chuyển chuỗi số nguyên và ép giá trị vào đoạn hợp lệ {@code [min, max]}, trả về {@code fallback} nếu lỗi. */
     private static int parseInt(String raw, int fallback, int min, int max) {
         if (raw == null || raw.isBlank()) return fallback;
         try {

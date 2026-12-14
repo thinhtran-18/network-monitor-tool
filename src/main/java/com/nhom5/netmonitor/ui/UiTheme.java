@@ -10,15 +10,17 @@ import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.plaf.basic.BasicToggleButtonUI;
+import javax.swing.table.JTableHeader;
 
 /**
  * Bảng màu (Dark Theme), thành phần thẻ bo góc ({@link SurfacePanel}) và các hàm tiện ích
  * tạo/định kiểu thành phần Swing dùng chung cho toàn bộ NetMonitor.
  * <p>
- * Tập trung toàn bộ hằng số màu, thẻ nền và logic tạo nút/nhãn tại một chỗ giúp giao diện 4 màn hình đồng nhất
+ * Tập trung toàn bộ hằng số màu, thẻ nền và logic tạo nút/nhãn/bảng tại một chỗ giúp giao diện 7 màn hình đồng nhất
  * và dễ chỉnh sửa khi cần đổi phong cách.
  */
 final class UiTheme {
@@ -76,6 +78,44 @@ final class UiTheme {
                 BorderFactory.createLineBorder(EDGE),
                 BorderFactory.createEmptyBorder(0, 12, 0, 8)));
         return field;
+    }
+
+    /**
+     * Cấu hình bảng dữ liệu ({@link JTable}) theo phong cách Dark Theme thống nhất trên toàn ứng dụng:
+     * màu nền, lưới ngang, chiều cao dòng, font chữ ô/tiêu đề, màu vùng chọn và độ rộng ưu tiên từng cột.
+     * <p>
+     * Hàm chỉ thiết lập khung bảng chung; từng màn hình tự gắn {@code DefaultTableCellRenderer} riêng
+     * nếu cần tô màu theo trạng thái nghiệp vụ của từng cột.
+     *
+     * @param table      bảng cần định kiểu
+     * @param rowHeight  chiều cao mỗi dòng (px)
+     * @param cellFont   font chữ cho các ô dữ liệu
+     * @param headerFont font chữ cho thanh tiêu đề cột
+     * @param widths     mảng độ rộng ưu tiên (px) tương ứng các cột; bỏ qua nếu {@code null}
+     */
+    static void styleDarkTable(JTable table, int rowHeight, Font cellFont, Font headerFont, int[] widths) {
+        table.setBackground(CARD);
+        table.setForeground(WHITE);
+        table.setGridColor(EDGE);
+        table.setRowHeight(rowHeight);
+        table.setFont(cellFont);
+        table.setSelectionBackground(NAV_SELECTED);
+        table.setSelectionForeground(WHITE);
+        // Ẩn đường kẻ dọc để giao diện bảng thoáng, chỉ giữ đường phân cách ngang mảnh.
+        table.setShowVerticalLines(false);
+
+        JTableHeader header = table.getTableHeader();
+        header.setBackground(SIDEBAR);
+        header.setForeground(MUTED);
+        header.setFont(headerFont);
+        // Khóa kéo-thả đổi vị trí cột để không làm lệch chỉ số cột trong TableModel và Renderer.
+        header.setReorderingAllowed(false);
+
+        if (widths != null) {
+            for (int i = 0; i < widths.length && i < table.getColumnCount(); i++) {
+                table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+            }
+        }
     }
 
     /**

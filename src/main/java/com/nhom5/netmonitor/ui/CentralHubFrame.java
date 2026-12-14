@@ -28,9 +28,15 @@ import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 
 /**
- * Màn hình Giám sát nhiều máy & Dashboard tập trung (Hướng cải tiến 1):
- * quản lý cơ sở dữ liệu SQLite tập trung, điều khiển Web Dashboard thời gian thực
- * ({@code http://<ip-lan>:8080}), theo dõi trạng thái nhiều Agent và xuất báo cáo Excel (.xlsx) / PDF (.pdf).
+ * Màn hình Giám sát nhiều máy &amp; Dashboard tập trung (Hướng cải tiến 1).
+ * <p>
+ * Gồm 4 vùng chức năng chính trên bố cục 1440x900:
+ * <ul>
+ *   <li>Thanh điều khiển: bật/tắt Web Dashboard ({@code http://<ip-lan>:8080}), mở trình duyệt, làm mới SQLite và xuất báo cáo Excel (.xlsx) / PDF (.pdf).</li>
+ *   <li>Hàng thẻ KPI: tổng số máy trực tuyến, tổng Download/Upload cộng dồn và trạng thái cơ sở dữ liệu SQLite.</li>
+ *   <li>Bảng danh sách máy / Agent lưu trong SQLite (bên trái).</li>
+ *   <li>Bảng lịch sử lưu lượng chi tiết của máy đang được chọn (bên phải).</li>
+ * </ul>
  */
 public final class CentralHubFrame extends MonitorFrame {
     private final JTextField webPortField = UiTheme.textField("8080");
@@ -53,6 +59,7 @@ public final class CentralHubFrame extends MonitorFrame {
             0, 0, 380, 24, 13, UiTheme.TEAL, true);
     private String selectedAgentId;
 
+    /** Khởi tạo màn hình Central Hub với thanh điều khiển, hàng KPI, bảng Agent và bảng lịch sử máy. */
     CentralHubFrame(MonitorSession session) {
         super(session, "Central Hub", 5, 1440, 900);
         addControlBar();
@@ -61,6 +68,7 @@ public final class CentralHubFrame extends MonitorFrame {
         addHistoryCard();
     }
 
+    /** Dựng thanh điều khiển trên cùng: cấu hình cổng Web Dashboard, mở trình duyệt, xuất Excel/PDF và làm mới DB. */
     private void addControlBar() {
         SurfacePanel bar = new SurfacePanel(264, 88, 1152, 108);
         bar.add(UiTheme.label("Web Dashboard tập trung & Xuất báo cáo", 18, 12, 360, 24, 15, UiTheme.WHITE, true));
@@ -96,7 +104,7 @@ public final class CentralHubFrame extends MonitorFrame {
         pdfBtn.addActionListener(e -> chooseAndExport(false));
         bar.add(pdfBtn);
 
-        JButton refreshBtn = new JButton("↻ Làm mới DB");
+        JButton refreshBtn = new JButton("Làm mới DB");
         refreshBtn.setBounds(974, 44, 158, 32);
         refreshBtn.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         UiTheme.styleButton(refreshBtn, UiTheme.INPUT, UiTheme.WHITE);
@@ -108,6 +116,7 @@ public final class CentralHubFrame extends MonitorFrame {
         addPageComponent(bar);
     }
 
+    /** Dựng hàng 4 thẻ KPI tổng hợp: số máy online, tổng Download, tổng Upload và trạng thái SQLite. */
     private void addKpiRow() {
         String[] titles = {"Máy trực tuyến / Tổng", "Tổng Download (Online)", "Tổng Upload (Online)", "Cơ sở dữ liệu tập trung"};
         JLabel[] vals = {kpiAgents, kpiDown, kpiUp, kpiDb};
@@ -124,6 +133,7 @@ public final class CentralHubFrame extends MonitorFrame {
         }
     }
 
+    /** Dựng thẻ bảng danh sách các máy/Agent trong SQLite và đồng bộ lựa chọn với bảng lịch sử bên phải. */
     private void addAgentsTableCard() {
         SurfacePanel card = new SurfacePanel(264, 326, 720, 550);
         card.add(UiTheme.label("Danh sách các máy / Agent trong SQLite", 18, 14, 380, 26, 15, UiTheme.WHITE, true));
@@ -132,54 +142,47 @@ public final class CentralHubFrame extends MonitorFrame {
         styleTable(agentsTable, new int[]{110, 130, 110, 90, 90, 90, 80});
         agentsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         agentsTable.getSelectionModel().addListSelectionListener(e -> {
+            // Chỉ tải lịch sử khi thao tác chọn dòng đã kết thúc (tránh bắn nhiều truy vấn lúc kéo chuột).
             if (!e.getValueIsAdjusting()) {
-                int row = agentsTable.getSelectedRow();
-                AgentStatus agent = agentsModel.at(row);
-                if (agent != null) {
-                    selectedAgentId = agent.agentId();
-                    selectedHostLabel.setText("Lịch sử máy: " + agent.displayName());
-                    session.loadCentralHistory(selectedAgentId);
-                }
+                selectAgent(agentsModel.at(agentsTable.getSelectedRow()));
             }
         });
-        JScrollPane scroll = new JScrollPane(agentsTable);
-        scroll.setBounds(16, 52, 688, 482);
-        scroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        scroll.getViewport().setBackground(UiTheme.CARD);
-        card.add(scroll);
+        card.add(darkTableScroll(agentsTable, 16, 52, 688, 482));
         addPageComponent(card);
     }
 
+    /** Dựng thẻ bảng lịch sử lưu lượng của máy đang được chọn. */
     private void addHistoryCard() {
         SurfacePanel card = new SurfacePanel(1000, 326, 416, 550);
         selectedHostLabel.setBounds(18, 14, 380, 26);
         card.add(selectedHostLabel);
 
         styleTable(historyTable, new int[]{86, 100, 96, 96});
-        JScrollPane scroll = new JScrollPane(historyTable);
-        scroll.setBounds(16, 52, 384, 482);
-        scroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
-        scroll.getViewport().setBackground(UiTheme.CARD);
-        card.add(scroll);
+        card.add(darkTableScroll(historyTable, 16, 52, 384, 482));
         addPageComponent(card);
     }
 
+    /** Tạo {@link JScrollPane} nền tối bo viền {@link UiTheme#EDGE} bọc quanh bảng dữ liệu. */
+    private static JScrollPane darkTableScroll(JTable table, int x, int y, int w, int h) {
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setBounds(x, y, w, h);
+        scroll.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE));
+        scroll.getViewport().setBackground(UiTheme.CARD);
+        return scroll;
+    }
+
+    /**
+     * Áp dụng giao diện Dark Theme dùng chung qua {@link UiTheme#styleDarkTable}
+     * và gắn renderer tô màu chữ theo trạng thái kết nối của Agent ("Trực tuyến" / "Ngoại tuyến").
+     */
     private void styleTable(JTable table, int[] widths) {
-        table.setBackground(UiTheme.CARD);
-        table.setForeground(UiTheme.WHITE);
-        table.setGridColor(UiTheme.EDGE);
-        table.setRowHeight(30);
-        table.setFont(new Font("Segoe UI", Font.PLAIN, 12));
-        table.setSelectionBackground(UiTheme.NAV_SELECTED);
-        table.setSelectionForeground(UiTheme.WHITE);
-        table.setShowVerticalLines(false);
-        table.getTableHeader().setBackground(UiTheme.SIDEBAR);
-        table.getTableHeader().setForeground(UiTheme.MUTED);
-        table.getTableHeader().setFont(new Font("Segoe UI", Font.BOLD, 12));
-        table.getTableHeader().setReorderingAllowed(false);
-        for (int i = 0; i < widths.length && i < table.getColumnCount(); i++) {
-            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        }
+        UiTheme.styleDarkTable(
+                table,
+                30,
+                new Font("Segoe UI", Font.PLAIN, 12),
+                new Font("Segoe UI", Font.BOLD, 12),
+                widths);
+
         table.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
@@ -203,29 +206,43 @@ public final class CentralHubFrame extends MonitorFrame {
         });
     }
 
+    /** Cập nhật lựa chọn máy đang xem và yêu cầu {@link MonitorSession} nạp lịch sử tương ứng. */
+    private void selectAgent(AgentStatus agent) {
+        if (agent == null) return;
+        selectedAgentId = agent.agentId();
+        selectedHostLabel.setText("Lịch sử máy: " + agent.displayName());
+        session.loadCentralHistory(selectedAgentId);
+    }
+
+    /**
+     * Cập nhật bảng Agent, tính lại các thẻ KPI tổng hợp và tự động chọn máy đầu tiên nếu chưa chọn máy nào.
+     * Được gọi trên EDT từ {@link MonitorSession}.
+     */
     void showAgents(List<AgentStatus> agents, String dbStatus, String dbPathText) {
         agentsModel.setRows(agents);
         long online = agents.stream().filter(AgentStatus::online).count();
         double down = agents.stream().filter(AgentStatus::online).mapToDouble(AgentStatus::recvBytesPerSec).sum();
         double up = agents.stream().filter(AgentStatus::online).mapToDouble(AgentStatus::sentBytesPerSec).sum();
         kpiAgents.setText(online + " / " + agents.size());
+        // Quy đổi tốc độ từ bytes/giây sang đơn vị hiển thị phù hợp (B/s, KB/s, MB/s).
         kpiDown.setText(TrafficChart.rate(down));
         kpiUp.setText(TrafficChart.rate(up));
         kpiDb.setText(dbStatus);
         kpiDbDetail.setText(dbPathText);
 
         if (selectedAgentId == null && !agents.isEmpty()) {
-            selectedAgentId = agents.get(0).agentId();
-            selectedHostLabel.setText("Lịch sử máy: " + agents.get(0).displayName());
-            session.loadCentralHistory(selectedAgentId);
+            // Tự động chọn dòng đầu tiên để bảng lịch sử bên phải có dữ liệu ngay khi mở màn hình.
+            selectAgent(agents.get(0));
         }
         showStatus("Đang giám sát (" + online + " máy)", System.currentTimeMillis());
     }
 
+    /** Cập nhật bảng lịch sử lưu lượng của máy đang được chọn trên EDT. */
     void showHistory(List<AgentStatus.MetricRecord> records) {
         historyModel.setRows(records);
     }
 
+    /** Cập nhật trạng thái nút bật/tắt, khóa ô nhập cổng khi đang chạy và hiển thị danh sách URL truy cập LAN. */
     void showWebState(boolean running, int port, String message) {
         toggleWebBtn.setText(running ? "Dừng Web Dashboard" : "Bật Web Dashboard");
         UiTheme.styleButton(toggleWebBtn, running ? new Color(75, 36, 48) : UiTheme.BLUE, Color.WHITE);
@@ -241,6 +258,9 @@ public final class CentralHubFrame extends MonitorFrame {
         }
     }
 
+    /**
+     * Bật hoặc dừng Web Dashboard HTTP server; kiểm tra cổng người dùng nhập nằm trong khoảng 1..65535 trước khi khởi chạy.
+     */
     private void toggleWebServer() {
         if (session.isWebDashboardRunning()) {
             session.stopWebDashboard();
@@ -251,11 +271,13 @@ public final class CentralHubFrame extends MonitorFrame {
             if (port < 1 || port > 65535) throw new NumberFormatException();
             session.startWebDashboard(port);
         } catch (NumberFormatException ex) {
+            // Báo lỗi rõ ràng khi người dùng nhập chữ hoặc cổng ngoài dải TCP hợp lệ.
             JOptionPane.showMessageDialog(this, "Cổng Web phải là số nguyên từ 1 đến 65535.",
                     "Cổng không hợp lệ", JOptionPane.ERROR_MESSAGE);
         }
     }
 
+    /** Mở giao diện Web Dashboard trên trình duyệt mặc định của hệ điều hành nếu hỗ trợ {@link Desktop}. */
     private void openInBrowser() {
         int port = session.webDashboardPort();
         if (port <= 0) return;
@@ -268,6 +290,10 @@ public final class CentralHubFrame extends MonitorFrame {
         }
     }
 
+    /**
+     * Mở hộp thoại chọn nơi lưu tệp, tự động gắn phần mở rộng {@code .xlsx} hoặc {@code .pdf} nếu thiếu
+     * và gọi {@link MonitorSession#exportCentralReport} để xuất báo cáo bất đồng bộ.
+     */
     private void chooseAndExport(boolean excel) {
         JFileChooser chooser = new JFileChooser();
         String ext = excel ? "xlsx" : "pdf";
@@ -280,6 +306,7 @@ public final class CentralHubFrame extends MonitorFrame {
                 ? file.toPath()
                 : Path.of(file.getAbsolutePath() + "." + ext);
         session.exportCentralReport(path, excel, msg ->
+                // Callback hoàn tất được điều phối về EDT trước khi bật JOptionPane.
                 JOptionPane.showMessageDialog(this, msg, "Xuất báo cáo",
                         msg.startsWith("Lỗi") ? JOptionPane.ERROR_MESSAGE : JOptionPane.INFORMATION_MESSAGE));
     }
