@@ -1,10 +1,12 @@
 package com.nhom5.netmonitor.ui;
 
+import java.awt.AWTEvent;
 import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -14,6 +16,8 @@ import java.awt.GraphicsEnvironment;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Toolkit;
+import java.awt.event.AWTEventListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -38,14 +42,18 @@ import javax.swing.border.EmptyBorder;
  * Cửa sổ chính duy nhất ({@code JFrame}) của ứng dụng NetMonitor.
  * <p>
  * Thiết kế kiểu một cửa sổ duy nhất gồm thanh điều hướng {@link Sidebar}, thanh tiêu đề {@link Header}
- * và vùng nội dung dùng {@link CardLayout} để chuyển giữa 4 màn hình mà không bị nhấp nháy.
+ * và vùng nội dung dùng {@link CardLayout} để chuyển giữa 7 màn hình mà không bị nhấp nháy.
  * Cửa sổ tắt viền mặc định của hệ điều hành ({@code setUndecorated(true)}) để tự vẽ giao diện tối đồng bộ,
- * đồng thời dùng {@code DO_NOTHING_ON_CLOSE} để mọi thao tác đóng đều đi qua {@link MonitorSession#close()}.
+ * hỗ trợ kéo 4 cạnh/góc để thay đổi kích thước khi thu gọn và đi qua {@link MonitorSession#close()} khi thoát.
  */
 final class MonitorWindow extends javax.swing.JFrame {
     /** Kích thước vùng nội dung chuẩn (1440 - 240 sidebar = 1200, 900 - 64 header = 836). */
     private static final int LOGICAL_WIDTH = 1200;
     private static final int LOGICAL_HEIGHT = 836;
+    /** Độ dày vùng mép (pixel) nhận diện kéo giãn 4 cạnh & 4 góc của cửa sổ không viền. */
+    private static final int RESIZE_MARGIN = 7;
+    private static final int MIN_WIDTH = 960;
+    private static final int MIN_HEIGHT = 600;
 
     private final MonitorSession session;
     /** Quản lý chuyển đổi giữa các màn hình con bên trong {@link #pageDeck}. */
@@ -53,6 +61,8 @@ final class MonitorWindow extends javax.swing.JFrame {
     private final PageDeck pageDeck = new PageDeck();
     private final Header header = new Header();
     private final Sidebar sidebar;
+    private final JPanel shell;
+    private final WindowResizer resizer = new WindowResizer();
     private boolean maximized = true;
     /** Lưu vị trí và kích thước cửa sổ ở chế độ thu gọn để khôi phục đúng tọa độ sau khi phóng to. */
     private Rectangle normalBounds;
@@ -65,7 +75,7 @@ final class MonitorWindow extends javax.swing.JFrame {
         setUndecorated(true);
         // Chặn hành vi tự đóng mặc định để giải phóng luồng nền, socket và file CSV qua session.close().
         setDefaultCloseOperation(javax.swing.JFrame.DO_NOTHING_ON_CLOSE);
-        setResizable(false);
+        setResizable(true);
 
         // Khu vực bên phải gồm Header cố định phía trên và vùng nội dung có thanh cuộn dọc ở giữa.
         JPanel body = new JPanel(new BorderLayout());
@@ -82,11 +92,15 @@ final class MonitorWindow extends javax.swing.JFrame {
         body.add(scroll, BorderLayout.CENTER);
 
         // Bố cục tổng thể: Sidebar cố định bên trái, phần body chiếm toàn bộ không gian còn lại.
-        JPanel shell = new JPanel(new BorderLayout());
+        shell = new JPanel(new BorderLayout());
         shell.setBackground(UiTheme.BG);
         shell.add(sidebar, BorderLayout.WEST);
         shell.add(body, BorderLayout.CENTER);
         setContentPane(shell);
+
+        // Lắng nghe sự kiện chuột toàn cục trong cửa sổ để hỗ trợ đổi con trỏ và kéo giãn ở 4 cạnh / 4 góc.
+        Toolkit.getDefaultToolkit().addAWTEventListener(
+                resizer, AWTEvent.MOUSE_EVENT_MASK | AWTEvent.MOUSE_MOTION_EVENT_MASK);
 
         // Lấy vùng làm việc tối đa của màn hình (đã tự trừ thanh Taskbar của Windows).
         Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
@@ -106,8 +120,9 @@ final class MonitorWindow extends javax.swing.JFrame {
     /** Chuyển đổi qua lại giữa chế độ toàn màn hình làm việc và kích thước cửa sổ thông thường. */
     void toggleMaximize() {
         if (maximized) {
-            // Khôi phục lại vị trí và kích thước cửa sổ thường đã lưu trước khi phóng to.
+            // Khôi phục lại vị trí và kích thước cửa sổ thường đã lưu trước khi phóng to; hiện viền 1px để dễ kéo cạnh.
             setBounds(normalBounds);
+            shell.setBorder(BorderFactory.createLineBorder(UiTheme.EDGE, 1));
             maximized = false;
         } else {
             // Lưu lại vị trí cửa sổ thường hiện tại để lần thu nhỏ kế tiếp giữ đúng vị trí người dùng kéo.
@@ -115,13 +130,22 @@ final class MonitorWindow extends javax.swing.JFrame {
             // Lấy lại vùng làm việc tối đa (tự trừ thanh Taskbar Windows) phòng trường hợp người dùng đổi màn hình/độ phân giải.
             Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
             setBounds(screen);
+            shell.setBorder(null);
             maximized = true;
         }
+        setCursor(Cursor.getDefaultCursor());
         header.updateMaximizeButton(maximized);
         // Ép Swing tính lại bố cục và kích hoạt MonitorFrame.doLayout() theo chiều rộng cửa sổ mới.
         revalidate();
         pageDeck.revalidate();
         repaint();
+    }
+
+    /** Gỡ bỏ bộ lắng nghe chuột toàn cục khi đóng cửa sổ để tránh rò rỉ bộ nhớ. */
+    @Override
+    public void dispose() {
+        Toolkit.getDefaultToolkit().removeAWTEventListener(resizer);
+        super.dispose();
     }
 
     /** Đăng ký một màn hình con vào {@link CardLayout} theo chỉ số trang (0..3). */
@@ -394,6 +418,7 @@ final class MonitorWindow extends javax.swing.JFrame {
             // Cần tự xử lý vì cửa sổ bật setUndecorated(true) nên không có thanh tiêu đề mặc định của Windows.
             MouseAdapter dragHandler = new MouseAdapter() {
                 @Override public void mousePressed(MouseEvent event) {
+                    if (resizer.isResizing() || resizer.isOnEdge(event)) return;
                     if (!maximized && SwingUtilities.isLeftMouseButton(event)) {
                         // Tính độ lệch giữa con trỏ chuột trên màn hình và góc trên-trái của JFrame (không phụ thuộc vị trí Header).
                         Point mouseOnScreen = event.getLocationOnScreen();
@@ -411,6 +436,7 @@ final class MonitorWindow extends javax.swing.JFrame {
                 }
 
                 @Override public void mouseDragged(MouseEvent event) {
+                    if (resizer.isResizing()) return;
                     if (!maximized && dragOffset != null && SwingUtilities.isLeftMouseButton(event)) {
                         Point mouseOnScreen = event.getLocationOnScreen();
                         // Bắt buộc gọi MonitorWindow.this.setLocation(...) để di chuyển cả cửa sổ JFrame thay vì riêng thanh Header.
@@ -478,6 +504,150 @@ final class MonitorWindow extends javax.swing.JFrame {
                     : monitoring ? new Color(18, 54, 52) : new Color(66, 51, 28));
             clock.setText(timestamp == 0 ? "Cập nhật: --"
                     : "Cập nhật: " + MonitorFrame.formatTime(timestamp));
+        }
+    }
+
+    /**
+     * Bộ xử lý kéo 4 cạnh và 4 góc để thay đổi kích thước cửa sổ khi đang ở chế độ thu gọn ({@code !maximized}).
+     * Do {@code JFrame} tắt viền hệ điều hành nên dùng {@link AWTEventListener} theo dõi chuột sát mép
+     * {@value #RESIZE_MARGIN}px bất kể chuột đang đi qua thành phần con nào.
+     */
+    private final class WindowResizer implements AWTEventListener {
+        private static final int LEFT = 1;
+        private static final int RIGHT = 2;
+        private static final int TOP = 4;
+        private static final int BOTTOM = 8;
+
+        private int activeEdges;
+        private int lastHoverEdges;
+        private Point startScreen;
+        private Rectangle startBounds;
+
+        boolean isResizing() {
+            return activeEdges != 0;
+        }
+
+        boolean isOnEdge(MouseEvent e) {
+            return !maximized && detectEdges(toWindowPoint(e)) != 0;
+        }
+
+        @Override
+        public void eventDispatched(AWTEvent raw) {
+            if (!(raw instanceof MouseEvent e) || !(e.getSource() instanceof Component src)) return;
+            if (src != MonitorWindow.this && SwingUtilities.getWindowAncestor(src) != MonitorWindow.this) return;
+
+            if (maximized) {
+                activeEdges = 0;
+                if (lastHoverEdges != 0) {
+                    lastHoverEdges = 0;
+                    setCursor(Cursor.getDefaultCursor());
+                }
+                return;
+            }
+
+            switch (e.getID()) {
+                case MouseEvent.MOUSE_MOVED -> {
+                    if (activeEdges != 0) return;
+                    int edges = detectEdges(toWindowPoint(e));
+                    // Chỉ đổi con trỏ khi vào/ra vùng mép để không ghi đè con trỏ HAND_CURSOR trên các nút bên trong.
+                    if (edges != lastHoverEdges) {
+                        lastHoverEdges = edges;
+                        setCursor(Cursor.getPredefinedCursor(cursorFor(edges)));
+                    }
+                }
+                case MouseEvent.MOUSE_EXITED -> {
+                    if (activeEdges == 0 && src == MonitorWindow.this && lastHoverEdges != 0) {
+                        lastHoverEdges = 0;
+                        setCursor(Cursor.getDefaultCursor());
+                    }
+                }
+                case MouseEvent.MOUSE_PRESSED -> {
+                    if (!SwingUtilities.isLeftMouseButton(e)) return;
+                    int edges = detectEdges(toWindowPoint(e));
+                    if (edges == 0) return;
+                    activeEdges = edges;
+                    startScreen = e.getLocationOnScreen();
+                    startBounds = getBounds();
+                    e.consume();
+                }
+                case MouseEvent.MOUSE_DRAGGED -> {
+                    if (activeEdges == 0) return;
+                    resizeTo(e.getLocationOnScreen());
+                    e.consume();
+                }
+                case MouseEvent.MOUSE_RELEASED -> {
+                    if (activeEdges == 0) return;
+                    activeEdges = 0;
+                    normalBounds = getBounds();
+                    int edges = detectEdges(toWindowPoint(e));
+                    lastHoverEdges = edges;
+                    setCursor(Cursor.getPredefinedCursor(cursorFor(edges)));
+                    e.consume();
+                }
+                default -> { }
+            }
+        }
+
+        private void resizeTo(Point nowScreen) {
+            int dx = nowScreen.x - startScreen.x;
+            int dy = nowScreen.y - startScreen.y;
+            int x = startBounds.x;
+            int y = startBounds.y;
+            int w = startBounds.width;
+            int h = startBounds.height;
+
+            // Khi kéo cạnh trái hoặc trên, giới hạn kích thước tối thiểu đồng thời neo giữ cạnh đối diện cố định.
+            if ((activeEdges & LEFT) != 0) {
+                int clampedDx = Math.min(dx, w - MIN_WIDTH);
+                x += clampedDx;
+                w -= clampedDx;
+            } else if ((activeEdges & RIGHT) != 0) {
+                w = Math.max(MIN_WIDTH, w + dx);
+            }
+
+            if ((activeEdges & TOP) != 0) {
+                int clampedDy = Math.min(dy, h - MIN_HEIGHT);
+                y += clampedDy;
+                h -= clampedDy;
+            } else if ((activeEdges & BOTTOM) != 0) {
+                h = Math.max(MIN_HEIGHT, h + dy);
+            }
+
+            setBounds(x, y, w, h);
+            normalBounds = getBounds();
+            revalidate();
+            pageDeck.revalidate();
+            repaint();
+        }
+
+        private Point toWindowPoint(MouseEvent e) {
+            Component src = (Component) e.getSource();
+            return src == MonitorWindow.this
+                    ? e.getPoint()
+                    : SwingUtilities.convertPoint(src, e.getPoint(), MonitorWindow.this);
+        }
+
+        private int detectEdges(Point p) {
+            int edges = 0;
+            if (p.x >= 0 && p.x < RESIZE_MARGIN) edges |= LEFT;
+            else if (p.x <= getWidth() && p.x >= getWidth() - RESIZE_MARGIN) edges |= RIGHT;
+            if (p.y >= 0 && p.y < RESIZE_MARGIN) edges |= TOP;
+            else if (p.y <= getHeight() && p.y >= getHeight() - RESIZE_MARGIN) edges |= BOTTOM;
+            return edges;
+        }
+
+        private static int cursorFor(int edges) {
+            return switch (edges) {
+                case LEFT -> Cursor.W_RESIZE_CURSOR;
+                case RIGHT -> Cursor.E_RESIZE_CURSOR;
+                case TOP -> Cursor.N_RESIZE_CURSOR;
+                case BOTTOM -> Cursor.S_RESIZE_CURSOR;
+                case TOP | LEFT -> Cursor.NW_RESIZE_CURSOR;
+                case TOP | RIGHT -> Cursor.NE_RESIZE_CURSOR;
+                case BOTTOM | LEFT -> Cursor.SW_RESIZE_CURSOR;
+                case BOTTOM | RIGHT -> Cursor.SE_RESIZE_CURSOR;
+                default -> Cursor.DEFAULT_CURSOR;
+            };
         }
     }
 

@@ -13,11 +13,11 @@ import java.util.Map;
 import javax.swing.JPanel;
 
 /**
- * Lớp cha cho 4 màn hình nội dung (Dashboard, Connections, Statistics, Socket Test)
+ * Lớp cha cho 7 màn hình nội dung (Dashboard, Connections, Statistics, Socket Test, Alerts, Central Hub, Packet Inspector)
  * đặt bên trong cửa sổ chính dùng chung {@link MonitorWindow}.
  * <p>
  * Mỗi màn hình con thiết kế các thành phần theo tọa độ chuẩn 1440x900 (đã tính cả sidebar và header).
- * Lớp này tự động dịch tọa độ sang vùng nội dung và co giãn theo chiều ngang khi cửa sổ nhỏ hơn 1440px.
+ * Lớp này tự động dịch tọa độ sang vùng nội dung và co giãn cân đối theo cả kích thước nhỏ lẫn toàn màn hình lớn.
  */
 abstract class MonitorFrame extends JPanel {
     /** Chiều rộng cố định của thanh điều hướng bên trái (pixel). */
@@ -90,40 +90,45 @@ abstract class MonitorFrame extends JPanel {
     }
 
     /**
-     * Được Swing tự động gọi mỗi khi kích thước panel thay đổi (VD: phóng to/thu nhỏ cửa sổ).
-     * Tính tỷ lệ co ngang {@code scale <= 1.0} dựa trên chiều rộng thực tế so với {@link #logicalWidth},
-     * rồi áp dụng lên toàn bộ thành phần con để không bị tràn hoặc cắt nội dung trên màn hình nhỏ.
+     * Được Swing tự động gọi mỗi khi kích thước panel thay đổi (VD: phóng to/thu nhỏ hoặc kéo cạnh cửa sổ).
+     * Tính tỷ lệ co giãn {@code scaleX}, {@code scaleY} so với kích thước chuẩn để nội dung luôn phủ kín
+     * vùng hiển thị mà không để lại khoảng trống đen bên phải hay bị tràn trên cửa sổ nhỏ.
      */
     @Override
     public void doLayout() {
         if (!responsiveReady || getWidth() <= 0) return;
-        // Chỉ thu nhỏ khi cửa sổ hẹp hơn chiều rộng thiết kế chuẩn (scale <= 1.0), không phóng to quá 100%.
-        double scale = Math.min(1.0, getWidth() / (double) logicalWidth);
-        if (scale <= 0) return;
-        applyScale(this, scale);
+        double scaleX = getWidth() / (double) logicalWidth;
+        if (scaleX <= 0) return;
+        // Kéo giãn chiều cao theo vùng nhìn khi cửa sổ cao hơn chuẩn 836px; giữ nguyên (>= 1.0) khi cửa sổ thấp để cuộn dọc mượt.
+        double scaleY = getHeight() > 0 ? Math.max(1.0, getHeight() / (double) logicalHeight) : 1.0;
+        // Khi thu hẹp thì thu nhỏ chữ theo scaleX; khi phóng to chỉ tăng nhẹ tối đa 15% để giữ bố cục nút/bảng gọn đẹp.
+        double fontScale = scaleX < 1.0 ? scaleX : Math.min(1.15, Math.min(scaleX, scaleY));
+        applyScale(this, scaleX, scaleY, fontScale);
     }
 
     /**
-     * Co giãn tọa độ X, chiều rộng và cỡ chữ theo tỷ lệ {@code scale} dựa trên trạng thái gốc
-     * (không tính chồng lên kích thước đã co trước đó nên không bị lệch do làm tròn).
-     * Chiều cao và tọa độ Y được giữ nguyên để thanh cuộn dọc hoạt động ổn định.
+     * Co giãn tọa độ (X, Y), kích thước (Width, Height) và cỡ chữ dựa trên trạng thái gốc
+     * (không tính chồng lên kích thước đã co trước đó nên không bị sai số do làm tròn).
      */
-    private void applyScale(Container parent, double scale) {
+    private void applyScale(Container parent, double scaleX, double scaleY, double fontScale) {
         for (Component child : parent.getComponents()) {
             OriginalState state = original.get(child);
             if (state == null) continue;
             // Chỉ tự chỉnh bounds cho các container dùng null-layout; container có LayoutManager sẽ tự sắp xếp.
             if (parent.getLayout() == null) {
                 Rectangle bounds = state.bounds();
-                child.setBounds((int) Math.round(bounds.x * scale), bounds.y,
-                        Math.max(1, (int) Math.round(bounds.width * scale)), bounds.height);
+                child.setBounds(
+                        (int) Math.round(bounds.x * scaleX),
+                        (int) Math.round(bounds.y * scaleY),
+                        Math.max(1, (int) Math.round(bounds.width * scaleX)),
+                        Math.max(1, (int) Math.round(bounds.height * scaleY)));
             }
             Font font = state.font();
             if (font != null) {
                 // Giữ cỡ chữ tối thiểu 9pt để chữ vẫn đọc được khi cửa sổ bị thu rất nhỏ.
-                child.setFont(font.deriveFont(Math.max(9f, font.getSize2D() * (float) scale)));
+                child.setFont(font.deriveFont(Math.max(9f, font.getSize2D() * (float) fontScale)));
             }
-            if (child instanceof Container container) applyScale(container, scale);
+            if (child instanceof Container container) applyScale(container, scaleX, scaleY, fontScale);
         }
     }
 
