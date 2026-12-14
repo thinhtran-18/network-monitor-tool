@@ -17,7 +17,7 @@
 
 ## Tính năng hiện tại
 
-- **Giao diện chung (`MonitorWindow`):** Xây dựng bằng **Java Swing** + Java2D + **JFreeChart** trên một cửa sổ duy nhất chống nhấp nháy, hỗ trợ co giãn responsive theo độ phân giải, có đầy đủ nút **Thu nhỏ (`—`)**, **Phóng to/Thu gọn (`□`/`❐`)**, **Đóng (`×`)**, kéo và nhấp đúp thanh tiêu đề Header.
+- **Giao diện chung (`MonitorWindow`):** Xây dựng bằng **Java Swing** + Java2D + **JFreeChart** trên một cửa sổ duy nhất chống nhấp nháy, hỗ trợ co giãn responsive phủ kín toàn màn hình theo cả 2 chiều, có đầy đủ nút **Thu nhỏ (`—`)**, **Phóng to/Thu gọn (`□`/`❐`)**, **Đóng (`×`)**, kéo/nhấp đúp thanh tiêu đề Header và **kéo 4 cạnh/4 góc để thay đổi kích thước khi thu gọn** (tối thiểu `960×600`).
 - **Dashboard (Giám sát băng thông đa card):**
   - Tự động ưu tiên card vật lý đang hoạt động (bỏ qua card ảo/filter/QoS).
   - Cho phép **theo dõi nhiều card mạng song song** (`MultiCardTracker`) và chọn riêng **1 card đang xem chi tiết**; chuyển xem `A → B → A` giữ nguyên lịch sử và tổng phiên của từng card, bỏ theo dõi rồi bật lại mới reset phiên.
@@ -162,8 +162,8 @@ network-monitor-tool/
     │   │   └── package-info.java                   # Mô tả package `packet`
     │   │
     │   └── ui/                                     # Giao diện desktop Java Swing + JFreeChart
-    │       ├── MonitorWindow.java                  # Cửa sổ JFrame duy nhất (sidebar + icon vector, header, thu nhỏ/thu phóng/đóng, kéo thả)
-    │       ├── MonitorFrame.java                   # Lớp cha JPanel cho 7 trang, hỗ trợ co giãn responsive theo chiều rộng
+    │       ├── MonitorWindow.java                  # Cửa sổ JFrame duy nhất (sidebar + icon vector, header, thu nhỏ/thu phóng/đóng, kéo thả & kéo 4 cạnh/góc resize)
+    │       ├── MonitorFrame.java                   # Lớp cha JPanel cho 7 trang, hỗ trợ co giãn responsive phủ kín màn hình theo cả 2 chiều
     │       ├── MonitorSession.java                 # Điều phối trung tâm giữa monitor, Socket, SQLite, Alert, Packet và 7 màn hình trên EDT
     │       ├── DashboardFrame.java                 # Màn hình chính: tốc độ, tổng phiên, biểu đồ 60s, chọn nhiều card & card xem
     │       ├── ConnectionsFrame.java               # Bảng kết nối JTable, tìm kiếm, lọc TCP/UDP/trạng thái, nút Làm mới
@@ -174,7 +174,7 @@ network-monitor-tool/
     │       ├── CentralHubFrame.java                # Màn hình Central Hub: quản lý đa máy/Agent từ SQLite, bật/tắt Web Dashboard `:8080` & xuất Excel/PDF
     │       ├── PacketInspectorFrame.java           # Màn hình Packet Inspector: bắt gói tin Pcap4J / đọc `.pcap` / mô phỏng, thống kê giao thức & Hex Dump
     │       ├── TrafficChart.java                   # Biểu đồ JFreeChart spline tô nền kèm crosshair & tooltip chi tiết
-    │       ├── UiTheme.java                        # Bảng màu dark theme, thẻ bo góc `SurfacePanel` và helper dùng chung (label, button, textField, trạng thái)
+    │       ├── UiTheme.java                        # Bảng màu dark theme, thẻ bo góc `SurfacePanel` và helper dùng chung (label, button, textField, table, trạng thái)
     │       └── package-info.java                   # Mô tả package `ui`
     │
     └── test/java/com/nhom5/netmonitor/             # Bộ kiểm thử tự động JUnit 5 (`mvn clean test`)
