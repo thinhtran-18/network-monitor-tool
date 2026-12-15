@@ -216,9 +216,11 @@ public final class AnomalyDetector {
                 int outCount = outPorts == null ? 0 : outPorts.size();
                 int inCount = inPorts == null ? 0 : inPorts.size();
 
-                // Ưu tiên kiểm tra hướng ra trước (máy cục bộ mở kết nối tới nhiều cổng trên cùng IP đích).
-                // Nếu đã vượt ngưỡng hướng ra nhưng đang cooldown, vẫn cho phép kiểm tra hướng vào ở nhánh else-if.
-                if (outCount >= minPorts && canFire("PORTSCAN_OUT:" + peerIp, now, cfg.cooldownSeconds())) {
+                // Ưu tiên kiểm tra hướng ra trước (máy cục bộ mở kết nối tới nhiều cổng dịch vụ trên cùng IP đích).
+                // Cả hướng ra và hướng vào đều lọc bỏ nhiễu cổng tạm thời (ephemeral >= 49152), tránh báo giả
+                // khi các ứng dụng nội bộ mở nhiều kết nối loopback trên 127.0.0.1 hoặc trình duyệt mở nhiều tab.
+                if (outCount >= minPorts && isLikelyPortScan(outPorts.keySet())
+                        && canFire("PORTSCAN_OUT:" + peerIp, now, cfg.cooldownSeconds())) {
                     String samplePorts = samplePortList(outPorts.keySet());
                     alerts.add(createEvent(
                             now,
@@ -229,7 +231,7 @@ public final class AnomalyDetector {
                             String.format(Locale.ROOT,
                                     "Phát hiện kết nối tới %d cổng khác nhau trên IP %s trong %d giây gần nhất (ví dụ cổng: %s).",
                                     outCount, peerIp, cfg.portScanWindowSeconds(), samplePorts)));
-                } else if (inCount >= minPorts && isLikelyInboundScan(inPorts.keySet())
+                } else if (inCount >= minPorts && isLikelyPortScan(inPorts.keySet())
                         && canFire("PORTSCAN_IN:" + peerIp, now, cfg.cooldownSeconds())) {
                     String samplePorts = samplePortList(inPorts.keySet());
                     alerts.add(createEvent(
@@ -249,20 +251,20 @@ public final class AnomalyDetector {
     }
 
     /**
-     * Phân biệt quét port hướng vào với hành vi hợp lệ của trình duyệt/ứng dụng.
+     * Phân biệt quét port thật với hành vi hợp lệ của trình duyệt và các dịch vụ nội bộ.
      *
-     * <p>Trình duyệt mở nhiều tab tới cùng máy chủ CDN sẽ dùng nhiều cổng nguồn cục bộ tạm thời
-     * (ephemeral port &gt;= 49152 theo chuẩn IANA). Ngược lại, quét port vào máy cục bộ thường
-     * chạm ít nhất một nửa số cổng là cổng dịch vụ/đã biết (&lt; 49152) và tối thiểu 3 cổng như vậy.
+     * <p>Các ứng dụng nội bộ trên {@code 127.0.0.1} hoặc trình duyệt mở nhiều tab sẽ sinh rất nhiều
+     * cổng tạm thời (ephemeral port &gt;= 49152 theo chuẩn IANA). Ngược lại, quét port thật (ví dụ {@code nmap})
+     * sẽ chạm ít nhất một nửa số cổng là cổng dịch vụ/đã đăng ký (&lt; 49152) và tối thiểu 3 cổng như vậy.
      */
-    private static boolean isLikelyInboundScan(Set<Integer> localPorts) {
+    private static boolean isLikelyPortScan(Set<Integer> ports) {
         int servicePorts = 0;
-        for (int port : localPorts) {
+        for (int port : ports) {
             if (port < 49152) {
                 servicePorts++;
             }
         }
-        return servicePorts >= Math.max(3, localPorts.size() / 2);
+        return servicePorts >= Math.max(3, ports.size() / 2);
     }
 
     /** Kiểm tra một địa chỉ IP đơn lẻ có nằm trong blacklist và đủ điều kiện hết cooldown hay không. */

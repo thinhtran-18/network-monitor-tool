@@ -108,4 +108,22 @@ class AlertSystemTest {
             assertEquals(0, manager.unreadCount());
         }
     }
+
+    @Test
+    void ignoresEphemeralLoopbackConnectionsToPreventFalsePortScanAlerts() {
+        AlertConfig cfg = new AlertConfig(
+                false, 50, 20, 80,
+                true, 10, 30,
+                false, Set.of(), 10,
+                false, false, "", "");
+        AnomalyDetector detector = new AnomalyDetector(cfg, () -> 300_000L);
+
+        // Mô phỏng 30 kết nối loopback nội bộ dùng cổng ephemeral >= 49152 (như IDE/trình duyệt trên Windows)
+        List<ConnectionInfo> ephemeralLoopback = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            ephemeralLoopback.add(new ConnectionInfo(
+                    "TCP", "127.0.0.1", 8080, "127.0.0.1", 50060 + i, "ESTABLISHED", 1234));
+        }
+        assertTrue(detector.evaluateConnections(ephemeralLoopback).isEmpty());
+    }
 }
